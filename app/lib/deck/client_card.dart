@@ -270,8 +270,8 @@ class ClientCard extends StatelessWidget {
   }
 }
 
-/// One of a client's timers on its card. Tapping it offers Reset and +1 minute for this
-/// client only; the delete button unassigns it.
+/// One of a client's timers on its card. Tapping it offers Reset and +1/-1 minute for
+/// this client only; the delete button unassigns it.
 class _TimerChip extends StatelessWidget {
   const _TimerChip({required this.client, required this.timerId, required this.store, required this.api});
   final ClientView client;
@@ -279,8 +279,8 @@ class _TimerChip extends StatelessWidget {
   final DeckStore store;
   final AdminApi api;
 
-  Future<void> _actions(BuildContext context, TimerDef def, RunState state) async {
-    final firing = state == RunState.firing;
+  Future<void> _actions(BuildContext context, TimerDef def, TimerRun? run, bool separate) async {
+    final firing = run?.state == RunState.firing;
     final box = context.findRenderObject()! as RenderBox;
     final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
     final position = RelativeRect.fromRect(
@@ -294,17 +294,27 @@ class _TimerChip extends StatelessWidget {
       context: context,
       position: position,
       items: [
-        PopupMenuItem(value: 'reset', enabled: state != RunState.idle, child: const Text('Reset')),
+        PopupMenuItem(
+          value: 'reset',
+          // An idle copy, e.g. with its time changed, can be put back in step.
+          enabled: separate || (run != null && run.state != RunState.idle),
+          child: const Text('Reset'),
+        ),
         PopupMenuItem(
           value: 'add',
           // Scheduled timers fire at a fixed time; they can only be snoozed once firing.
           enabled: firing || def.kind is! AtTime,
           child: Text(firing ? 'Snooze 1 minute' : 'Add 1 minute'),
         ),
+        PopupMenuItem(
+          value: 'subtract',
+          enabled: def.kind is! AtTime && (run?.canSubtract(const Duration(minutes: 1), store.clock.now()) ?? false),
+          child: const Text('Subtract 1 minute'),
+        ),
       ],
     );
     if (op != null && context.mounted) {
-      await guard(context, () => api.controlClient(client.id, timerId, op, addSecs: op == 'add' ? 60 : null));
+      await guard(context, () => api.controlClient(client.id, timerId, op, secs: op == 'reset' ? null : 60));
     }
   }
 
@@ -314,16 +324,17 @@ class _TimerChip extends StatelessWidget {
     final run = store.runFor(client.id, timerId);
     final state = run?.state ?? RunState.idle;
     final firing = state == RunState.firing;
+    final separate = store.clientRuns[client.id]?.containsKey(timerId) ?? false;
     return InputChip(
       label: _ChipLabel(
         name: def?.name ?? 'unknown',
         kind: def?.kind,
         run: run,
-        separate: store.clientRuns[client.id]?.containsKey(timerId) ?? false,
+        separate: separate,
         serverNow: store.clock.now,
       ),
-      tooltip: def == null ? null : 'Reset or add time on this client',
-      onPressed: def == null ? null : () => _actions(context, def, state),
+      tooltip: def == null ? null : 'Reset, add or subtract time on this client',
+      onPressed: def == null ? null : () => _actions(context, def, run, separate),
       visualDensity: VisualDensity.compact,
       backgroundColor: const Color(0xFF20242C),
       side: BorderSide(color: firing ? Palette.amber : Palette.border),

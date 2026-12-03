@@ -6,12 +6,12 @@ import 'package:firefight/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Map<String, dynamic> run(String timerId, String state, {String runId = 'r'}) => {
+Map<String, dynamic> run(String timerId, String state, {String runId = 'r', int remainingMs = 60000}) => {
   'run_id': runId,
   'timer_id': timerId,
   'state': state,
   'ends_at': null,
-  'remaining_ms': 60000,
+  'remaining_ms': remainingMs,
   'total_ms': 60000,
 };
 
@@ -91,7 +91,7 @@ void main() {
     expect(button("Reset this client's timers").onPressed, isNotNull);
   });
 
-  testWidgets("a timer chip offers reset and +1 minute for the client's run", (tester) async {
+  testWidgets("a timer chip offers reset and +1/-1 minute for the client's run", (tester) async {
     final store = DeckStore(server: 'unused:1', token: 't');
     addTearDown(store.dispose);
     store.onEvent({
@@ -99,12 +99,19 @@ void main() {
       'timers': [
         TimerDef(id: 'f', name: 'Firing', kind: const Countdown(Duration(minutes: 1))).toJson(),
         TimerDef(id: 'i', name: 'Idle', kind: const Countdown(Duration(minutes: 1))).toJson(),
+        TimerDef(id: 'l', name: 'Long', kind: const Countdown(Duration(minutes: 3))).toJson(),
         TimerDef(id: 's', name: 'Sched', kind: const AtTime((hour: 9, minute: 0), RepeatDaily())).toJson(),
       ],
-      'runs': [run('f', 'idle'), run('i', 'idle'), run('s', 'idle')],
-      // Only this client's own copy is firing.
+      'runs': [
+        run('f', 'idle'),
+        run('i', 'idle'),
+        run('l', 'idle', remainingMs: 180000),
+        run('s', 'idle', remainingMs: 0),
+      ],
+      // Only this client's own copies are firing and shortened.
       'client_runs': [
-        {'client_id': 'a', 'run': run('f', 'firing', runId: 'rf')},
+        {'client_id': 'a', 'run': run('f', 'firing', runId: 'rf', remainingMs: 0)},
+        {'client_id': 'a', 'run': run('l', 'idle', runId: 'rl', remainingMs: 120000)},
       ],
       'clients': [
         {
@@ -114,7 +121,7 @@ void main() {
           'status': 'approved',
           'online': true,
           'last_seen': null,
-          'assigned_timers': ['f', 'i', 's'],
+          'assigned_timers': ['f', 'i', 'l', 's'],
           'last_result': null,
         },
       ],
@@ -145,16 +152,24 @@ void main() {
     await open('Firing');
     expect(enabled('Reset'), isTrue);
     expect(enabled('Snooze 1 minute'), isTrue);
+    expect(enabled('Subtract 1 minute'), isFalse);
     await close();
 
     await open('Idle');
     expect(enabled('Reset'), isFalse);
     expect(enabled('Add 1 minute'), isTrue);
+    expect(enabled('Subtract 1 minute'), isFalse, reason: 'would leave no time');
+    await close();
+
+    await open('Long');
+    expect(enabled('Reset'), isTrue, reason: 'idle but its time was changed');
+    expect(enabled('Subtract 1 minute'), isTrue);
     await close();
 
     await open('Sched');
     expect(enabled('Reset'), isFalse);
     expect(enabled('Add 1 minute'), isFalse, reason: 'scheduled timers only snooze while firing');
+    expect(enabled('Subtract 1 minute'), isFalse);
     await close();
   });
 

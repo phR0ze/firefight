@@ -267,6 +267,10 @@ class TimerRun {
     return Duration(milliseconds: remainingMs);
   }
 
+  /// Whether [time] can be taken off: some must be left, so that shortening a timer
+  /// never sets off its actions. Mirrors the server's rule.
+  bool canSubtract(Duration time, DateTime serverNow) => state != RunState.firing && remainingAt(serverNow) > time;
+
   /// Fraction of time remaining, 0..1.
   double fractionAt(DateTime serverNow) {
     if (totalMs <= 0) return state == RunState.firing ? 1 : 0;

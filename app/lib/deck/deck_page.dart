@@ -400,7 +400,7 @@ class _DeckTimerCard extends StatelessWidget {
     final state = run?.state ?? RunState.idle;
     final isAtTime = def.kind is AtTime;
     final separate = store.separateCount(def.id);
-    void op(String name, {int? secs}) => guard(context, () => api.control(def.id, name, addSecs: secs));
+    void op(String name, {int? secs}) => guard(context, () => api.control(def.id, name, secs: secs));
 
     final (label, action, primary) = switch (state) {
       // Stops the clients' actions and sounds and returns the timer to its start.
@@ -446,9 +446,25 @@ class _DeckTimerCard extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Tooltip(
+                message: 'Subtract 1 minute',
+                // Ticks so it disables itself once a minute or less is left.
+                child: Ticking(
+                  active: state == RunState.running && !isAtTime,
+                  builder: (_) => OutlinedButton(
+                    onPressed: !isAtTime && (run?.canSubtract(const Duration(minutes: 1), store.clock.now()) ?? false)
+                        ? () => op('subtract', secs: 60)
+                        : null,
+                    style: OutlinedButton.styleFrom(padding: EdgeInsets.zero),
+                    child: const Text('-1m'),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
                 message: state == RunState.firing ? 'Snooze 1 minute' : 'Add 1 minute',
                 child: OutlinedButton(
                   onPressed: isAtTime && state != RunState.firing ? null : () => op('add', secs: 60),
+                  style: OutlinedButton.styleFrom(padding: EdgeInsets.zero),
                   child: const Text('+1m'),
                 ),
               ),

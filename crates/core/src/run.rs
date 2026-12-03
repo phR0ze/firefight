@@ -43,6 +43,18 @@ impl std::fmt::Display for InvalidTransition {
 
 impl std::error::Error for InvalidTransition {}
 
+/// Taking time off a run would leave it with none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotEnoughTime;
+
+impl std::fmt::Display for NotEnoughTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "timer does not have that much time left")
+    }
+}
+
+impl std::error::Error for NotEnoughTime {}
+
 type Result<T = ()> = std::result::Result<T, InvalidTransition>;
 
 fn ms(d: Duration) -> u64 {
@@ -128,6 +140,21 @@ impl TimerRun {
                 self.remaining_ms = add_ms;
             }
         }
+    }
+
+    /// Take time off, keeping the same run. Refused unless some time would be left, so that
+    /// shortening a timer never sets off its actions.
+    pub fn subtract(&mut self, sub_ms: u64, now: DateTime<Utc>) -> std::result::Result<(), NotEnoughTime> {
+        // A firing run has no time left.
+        if self.remaining_at(now) <= sub_ms {
+            return Err(NotEnoughTime);
+        }
+        match self.ends_at {
+            Some(end) => self.ends_at = Some(end - Duration::milliseconds(sub_ms as i64)),
+            None => self.remaining_ms -= sub_ms,
+        }
+        self.total_ms = self.total_ms.saturating_sub(sub_ms);
+        Ok(())
     }
 
     /// Running -> Firing once the deadline has passed.
@@ -219,6 +246,47 @@ mod tests {
         assert_eq!(r.state, RunState::Running);
         assert_eq!(r.ends_at, Some(t(190)));
         assert_ne!(r.run_id, fired, "snooze refires as a new run");
+    }
+
+    #[test]
+    fn subtract_shortens_idle_running_and_paused() {
+        let mut r = TimerRun::idle(Uuid::new_v4(), 300_000);
+        r.subtract(60_000, t(0)).unwrap();
+        assert_eq!((r.state, r.remaining_ms, r.total_ms), (RunState::Idle, 240_000, 240_000));
+
+        r.start(t(0)).unwrap();
+        let id = r.run_id;
+        r.subtract(60_000, t(10)).unwrap();
+        assert_eq!((r.ends_at, r.total_ms), (Some(t(180)), 180_000));
+
+        r.pause(t(30)).unwrap();
+        r.subtract(60_000, t(30)).unwrap();
+        assert_eq!((r.state, r.remaining_ms, r.total_ms), (RunState::Paused, 90_000, 120_000));
+        assert_eq!(r.run_id, id, "still the same run");
+    }
+
+    #[test]
+    fn subtract_undoes_add() {
+        let mut r = run();
+        r.start(t(0)).unwrap();
+        let before = r.clone();
+        r.add(60_000, t(10));
+        r.subtract(60_000, t(20)).unwrap();
+        assert_eq!(r, before);
+    }
+
+    #[test]
+    fn subtract_never_uses_up_a_run() {
+        // Exactly the time left counts as too much.
+        let mut r = run();
+        assert_eq!(r.subtract(60_000, t(0)), Err(NotEnoughTime));
+        r.start(t(0)).unwrap();
+        let before = r.clone();
+        assert_eq!(r.subtract(60_000, t(10)), Err(NotEnoughTime));
+        assert_eq!(r, before, "left as it was");
+        r.fire().unwrap();
+        assert_eq!(r.subtract(1, t(60)), Err(NotEnoughTime));
+        assert_eq!(r.state, RunState::Firing);
     }
 
     #[test]

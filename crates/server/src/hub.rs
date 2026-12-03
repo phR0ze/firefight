@@ -80,6 +80,8 @@ fn apply(def: &TimerDef, run: &mut TimerRun, op: Control, now: DateTime<Utc>) ->
         Control::Pause if at_time => bail!("scheduled timers cannot be paused"),
         Control::Pause => run.pause(now)?,
         Control::Add { secs } => run.add(secs * 1000, now),
+        Control::Subtract { .. } if at_time => bail!("scheduled timers cannot be shortened"),
+        Control::Subtract { secs } => run.subtract(secs.saturating_mul(1000), now)?,
         Control::Reset if run.state != RunState::Firing => run.reset(total),
         // Resetting a firing run cuts it short, ending it the same way it ends on its own.
         Control::Reset | Control::Dismiss => {
@@ -245,10 +247,14 @@ impl Hub {
         true
     }
 
-    /// A client's copy that is idle while the shared run is idle too is no longer needed.
-    fn maybe_rejoin(&mut self, timer_id: TimerId, client_id: ClientId, now: DateTime<Utc>) {
-        let idle = |r: Option<&TimerRun>| r.is_some_and(|r| r.state == RunState::Idle);
-        if idle(self.detached.get(&(timer_id, client_id))) && idle(self.runs.get(&timer_id)) {
+    /// A client's copy that is idle while the shared run is idle too is no longer needed, unless
+    /// `keep_changed` and its time was changed to differ from the shared run's.
+    fn maybe_rejoin(&mut self, timer_id: TimerId, client_id: ClientId, keep_changed: bool, now: DateTime<Utc>) {
+        let (Some(copy), Some(shared)) = (self.detached.get(&(timer_id, client_id)), self.runs.get(&timer_id)) else {
+            return;
+        };
+        let idle = copy.state == RunState::Idle && shared.state == RunState::Idle;
+        if idle && !(keep_changed && copy.remaining_ms != shared.remaining_ms) {
             self.drop_detached(timer_id, client_id, now);
         }
     }
@@ -311,7 +317,7 @@ impl Hub {
             copies_done |= match op {
                 Control::Reset => self.drop_detached(id, c, now),
                 Control::Start | Control::Pause | Control::Dismiss => self.control_detached(&def, c, op, now).is_ok(),
-                Control::Add { .. } => false,
+                Control::Add { .. } | Control::Subtract { .. } => false,
             };
         }
         if let Err(e) = shared
@@ -336,7 +342,7 @@ impl Hub {
         self.broadcast_run(id, now);
         // Clients waiting on an idle copy rejoin once the shared run is idle too.
         for c in self.copies_of(id) {
-            self.maybe_rejoin(id, c, now);
+            self.maybe_rejoin(id, c, true, now);
         }
         Ok(())
     }
@@ -350,7 +356,8 @@ impl Hub {
             self.send_agent(client, ServerMsg::Dismissed { timer_id: def.id, run_id });
         }
         self.broadcast_detached(def.id, client, now);
-        self.maybe_rejoin(def.id, client, now);
+        let keep_changed = !matches!(op, Control::Reset | Control::Dismiss);
+        self.maybe_rejoin(def.id, client, keep_changed, now);
         Ok(())
     }
 
@@ -759,6 +766,7 @@ pub enum Control {
     Start,
     Pause,
     Add { secs: u64 },
+    Subtract { secs: u64 },
     Reset,
     Dismiss,
 }
@@ -1183,6 +1191,60 @@ mod tests {
         // Adding again extends a's existing copy.
         hub.control_client(a, def.id, Control::Add { secs: 60 }, now).unwrap();
         assert_eq!(hub.run_for(def.id, a).unwrap().ends_at, Some(now + chrono::Duration::seconds(180)));
+    }
+
+    #[test]
+    fn client_subtract_shortens_only_that_client() {
+        let mut hub = hub();
+        let now = Utc::now();
+        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(180));
+        hub.control(def.id, Control::Start, now).unwrap();
+        let shared_end = hub.runs[&def.id].ends_at;
+
+        hub.control_client(a, def.id, Control::Subtract { secs: 60 }, now).unwrap();
+        assert_eq!(hub.run_for(def.id, a).unwrap().ends_at, Some(now + chrono::Duration::seconds(120)));
+        assert_eq!(hub.run_for(def.id, b).unwrap().ends_at, shared_end);
+
+        // b asking for too much leaves it on the shared run.
+        assert!(hub.control_client(b, def.id, Control::Subtract { secs: 180 }, now).is_err());
+        assert!(!hub.detached.contains_key(&(def.id, b)), "failed op leaves no copy");
+    }
+
+    #[test]
+    fn client_time_changes_stick_on_idle_timers() {
+        let mut hub = hub();
+        let now = Utc::now();
+        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(180));
+
+        hub.control_client(a, def.id, Control::Subtract { secs: 60 }, now).unwrap();
+        hub.control_client(b, def.id, Control::Add { secs: 60 }, now).unwrap();
+        let remaining = |hub: &Hub, c| hub.run_for(def.id, c).unwrap().remaining_ms;
+        assert_eq!((remaining(&hub, a), remaining(&hub, b)), (120_000, 240_000));
+        assert_eq!(hub.runs[&def.id].remaining_ms, 180_000);
+
+        // Undoing the change, or resetting, brings a client back in step.
+        hub.control_client(a, def.id, Control::Add { secs: 60 }, now).unwrap();
+        hub.control_client(b, def.id, Control::Reset, now).unwrap();
+        assert!(hub.detached.is_empty());
+    }
+
+    #[test]
+    fn subtract_shortens_shared_run_but_not_scheduled_timers() {
+        let mut hub = hub();
+        let now = Utc::now();
+        let def = hub.upsert_timer(countdown(180), now);
+        let run = hub.control(def.id, Control::Subtract { secs: 60 }, now).unwrap();
+        assert_eq!(run.remaining_ms, 120_000);
+        assert!(hub.control(def.id, Control::Subtract { secs: u64::MAX }, now).is_err());
+
+        let scheduled = TimerDef {
+            kind: TimerKind::AtTime { time: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(), repeat: Repeat::Daily },
+            ..countdown(1)
+        };
+        let def = hub.upsert_timer(scheduled, now);
+        let before = hub.runs[&def.id].clone();
+        assert!(hub.control(def.id, Control::Subtract { secs: 1 }, now).is_err());
+        assert_eq!(hub.runs[&def.id], before);
     }
 
     #[test]

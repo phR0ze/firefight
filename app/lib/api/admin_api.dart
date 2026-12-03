@@ -49,9 +49,9 @@ class AdminApi {
 
   Future<void> deleteTimer(String id) => _send('DELETE', '/timers/$id');
 
-  /// `op` is one of start, pause, reset, dismiss, add.
-  Future<void> control(String id, String op, {int? addSecs}) =>
-      _send('POST', '/timers/$id/$op', query: addSecs == null ? null : {'secs': '$addSecs'});
+  /// `op` is one of start, pause, reset, dismiss, add, subtract. [secs] applies to the last two.
+  Future<void> control(String id, String op, {int? secs}) =>
+      _send('POST', '/timers/$id/$op', query: secs == null ? null : {'secs': '$secs'});
 
   Future<void> approveClient(String id) => _send('POST', '/clients/$id/approve');
 
@@ -65,9 +65,9 @@ class AdminApi {
   /// Apply [op] to every timer assigned to a client.
   Future<void> bulkClient(String id, BulkOp op) => _send('POST', '/clients/$id/${op.name}');
 
-  /// `op` is reset, dismiss or add, applied to one of a client's timers for that client only.
-  Future<void> controlClient(String clientId, String timerId, String op, {int? addSecs}) =>
-      _send('POST', '/clients/$clientId/timers/$timerId/$op', query: addSecs == null ? null : {'secs': '$addSecs'});
+  /// `op` is reset, dismiss, add or subtract, applied to one of a client's timers for that client only.
+  Future<void> controlClient(String clientId, String timerId, String op, {int? secs}) =>
+      _send('POST', '/clients/$clientId/timers/$timerId/$op', query: secs == null ? null : {'secs': '$secs'});
 
   /// Apply [op] to every timer assigned to any approved client.
   Future<void> bulkAll(BulkOp op) => _send('POST', '/clients/${op.name}');

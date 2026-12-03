@@ -158,14 +158,14 @@ async fn delete_timer(State(s): State<AppState>, Path(id): Path<TimerId>) -> Res
 }
 
 #[derive(Deserialize)]
-struct AddQuery {
+struct SecsQuery {
     secs: Option<u64>,
 }
 
 async fn control_timer(
     State(s): State<AppState>,
     Path((id, op)): Path<(TimerId, String)>,
-    Query(q): Query<AddQuery>,
+    Query(q): Query<SecsQuery>,
 ) -> ApiResult<TimerRun> {
     let op = match op.as_str() {
         "start" | "resume" => Control::Start,
@@ -173,6 +173,7 @@ async fn control_timer(
         "reset" => Control::Reset,
         "dismiss" => Control::Dismiss,
         "add" => Control::Add { secs: q.secs.unwrap_or(60) },
+        "subtract" => Control::Subtract { secs: q.secs.unwrap_or(60) },
         _ => return Err(ApiError(StatusCode::NOT_FOUND, format!("unknown operation {op}"))),
     };
     Ok(Json(s.hub().control(id, op, Utc::now())?))
@@ -234,16 +235,17 @@ async fn bulk_client(State(s): State<AppState>, Path((id, op)): Path<(ClientId, 
     Ok(Json(s.hub().bulk_client(id, op, Utc::now())?))
 }
 
-/// Reset, dismiss or add time to one of a client's timers, for that client only.
+/// Reset, dismiss, or add or subtract time on one of a client's timers, for that client only.
 async fn control_client_timer(
     State(s): State<AppState>,
     Path((id, timer_id, op)): Path<(ClientId, TimerId, String)>,
-    Query(q): Query<AddQuery>,
+    Query(q): Query<SecsQuery>,
 ) -> ApiResult<TimerRun> {
     let op = match op.as_str() {
         "reset" => Control::Reset,
         "dismiss" => Control::Dismiss,
         "add" => Control::Add { secs: q.secs.unwrap_or(60) },
+        "subtract" => Control::Subtract { secs: q.secs.unwrap_or(60) },
         _ => return Err(ApiError(StatusCode::NOT_FOUND, format!("unknown operation {op}"))),
     };
     Ok(Json(s.hub().control_client(id, timer_id, op, Utc::now())?))

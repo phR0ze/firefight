@@ -62,6 +62,25 @@ void main() {
     expect(formatRemaining(const Duration(milliseconds: 200)), '00:01');
   });
 
+  test('time can only be subtracted while some would be left', () {
+    final now = DateTime.utc(2030);
+    TimerRun run(RunState state, int ms) => TimerRun(
+      runId: 'r',
+      timerId: 't',
+      state: state,
+      endsAt: state == RunState.running ? now.add(Duration(milliseconds: ms)) : null,
+      remainingMs: ms,
+      totalMs: 300000,
+    );
+    const minute = Duration(minutes: 1);
+    for (final state in [RunState.idle, RunState.running, RunState.paused]) {
+      expect(run(state, 60001).canSubtract(minute, now), isTrue);
+      expect(run(state, 60000).canSubtract(minute, now), isFalse);
+    }
+    expect(run(RunState.running, 90000).canSubtract(minute, now.add(const Duration(seconds: 30))), isFalse);
+    expect(run(RunState.firing, 0).canSubtract(minute, now), isFalse);
+  });
+
   test('BulkOp matches the server rules', () {
     final countdown = TimerDef(id: 'c', name: 'c', kind: const Countdown(Duration(seconds: 10)));
     final scheduled = TimerDef(id: 's', name: 's', kind: const AtTime((hour: 9, minute: 0), RepeatDaily()));
