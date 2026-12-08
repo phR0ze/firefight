@@ -64,6 +64,9 @@ fn next_at(def: &TimerDef, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     }
 }
 
+/// Longest time left that can be set on a run by hand (99:59:59).
+const MAX_SET_SECS: u64 = 100 * 3600 - 1;
+
 /// Apply a control operation to one run of `def`.
 fn apply(def: &TimerDef, run: &mut TimerRun, op: Control, now: DateTime<Utc>) -> Result<()> {
     let total = base_total_ms(def);
@@ -82,6 +85,11 @@ fn apply(def: &TimerDef, run: &mut TimerRun, op: Control, now: DateTime<Utc>) ->
         Control::Add { secs } => run.add(secs * 1000, now),
         Control::Subtract { .. } if at_time => bail!("scheduled timers cannot be shortened"),
         Control::Subtract { secs } => run.subtract(secs.saturating_mul(1000), now)?,
+        Control::Set { .. } if at_time => bail!("scheduled timers fire at a fixed time"),
+        Control::Set { secs } if secs == 0 || secs > MAX_SET_SECS => {
+            bail!("time left must be between 1 second and {} hours", MAX_SET_SECS / 3600)
+        }
+        Control::Set { secs } => run.set_remaining(secs * 1000, now)?,
         Control::Reset if run.state != RunState::Firing => run.reset(total),
         // Resetting a firing run cuts it short, ending it the same way it ends on its own.
         Control::Reset | Control::Dismiss => {
@@ -317,7 +325,7 @@ impl Hub {
             copies_done |= match op {
                 Control::Reset => self.drop_detached(id, c, now),
                 Control::Start | Control::Pause | Control::Dismiss => self.control_detached(&def, c, op, now).is_ok(),
-                Control::Add { .. } | Control::Subtract { .. } => false,
+                Control::Add { .. } | Control::Subtract { .. } | Control::Set { .. } => false,
             };
         }
         if let Err(e) = shared
@@ -767,6 +775,7 @@ pub enum Control {
     Pause,
     Add { secs: u64 },
     Subtract { secs: u64 },
+    Set { secs: u64 },
     Reset,
     Dismiss,
 }
@@ -1207,6 +1216,28 @@ mod tests {
 
         // b asking for too much leaves it on the shared run.
         assert!(hub.control_client(b, def.id, Control::Subtract { secs: 180 }, now).is_err());
+        assert!(!hub.detached.contains_key(&(def.id, b)), "failed op leaves no copy");
+    }
+
+    #[test]
+    fn client_set_and_pause_change_only_that_client() {
+        let mut hub = hub();
+        let now = Utc::now();
+        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(900));
+        hub.control(def.id, Control::Start, now).unwrap();
+        let shared_end = hub.runs[&def.id].ends_at;
+
+        let run = hub.control_client(a, def.id, Control::Set { secs: 1200 }, now).unwrap();
+        assert_eq!(run.ends_at, Some(now + chrono::Duration::seconds(1200)));
+        let run = hub.control_client(a, def.id, Control::Pause, now).unwrap();
+        assert_eq!((run.state, run.remaining_ms), (RunState::Paused, 1_200_000));
+        assert_eq!(hub.run_for(def.id, b).unwrap().ends_at, shared_end);
+
+        let run = hub.control_client(a, def.id, Control::Start, now).unwrap();
+        assert_eq!(run.state, RunState::Running);
+
+        assert!(hub.control_client(b, def.id, Control::Set { secs: 0 }, now).is_err());
+        assert!(hub.control_client(b, def.id, Control::Set { secs: MAX_SET_SECS + 1 }, now).is_err());
         assert!(!hub.detached.contains_key(&(def.id, b)), "failed op leaves no copy");
     }
 

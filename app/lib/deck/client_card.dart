@@ -5,6 +5,7 @@ import '../api/stores.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../widgets/timer_card.dart';
+import 'adjust_panel.dart';
 import 'deck_page.dart';
 
 extension BulkOpIcon on BulkOp {
@@ -270,7 +271,7 @@ class ClientCard extends StatelessWidget {
   }
 }
 
-/// One of a client's timers on its card. Tapping it offers Reset and +1/-1 minute for
+/// One of a client's timers on its card. Tapping it opens a panel to adjust the timer for
 /// this client only; the delete button unassigns it.
 class _TimerChip extends StatelessWidget {
   const _TimerChip({required this.client, required this.timerId, required this.store, required this.api});
@@ -279,43 +280,11 @@ class _TimerChip extends StatelessWidget {
   final DeckStore store;
   final AdminApi api;
 
-  Future<void> _actions(BuildContext context, TimerDef def, TimerRun? run, bool separate) async {
-    final firing = run?.state == RunState.firing;
+  void _adjust(BuildContext context) {
     final box = context.findRenderObject()! as RenderBox;
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-    final position = RelativeRect.fromRect(
-      Rect.fromPoints(
-        box.localToGlobal(box.size.bottomLeft(Offset.zero), ancestor: overlay),
-        box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: overlay),
-      ),
-      Offset.zero & overlay.size,
-    );
-    final op = await showMenu<String>(
-      context: context,
-      position: position,
-      items: [
-        PopupMenuItem(
-          value: 'reset',
-          // An idle copy, e.g. with its time changed, can be put back in step.
-          enabled: separate || (run != null && run.state != RunState.idle),
-          child: const Text('Reset'),
-        ),
-        PopupMenuItem(
-          value: 'add',
-          // Scheduled timers fire at a fixed time; they can only be snoozed once firing.
-          enabled: firing || def.kind is! AtTime,
-          child: Text(firing ? 'Snooze 1 minute' : 'Add 1 minute'),
-        ),
-        PopupMenuItem(
-          value: 'subtract',
-          enabled: def.kind is! AtTime && (run?.canSubtract(const Duration(minutes: 1), store.clock.now()) ?? false),
-          child: const Text('Subtract 1 minute'),
-        ),
-      ],
-    );
-    if (op != null && context.mounted) {
-      await guard(context, () => api.controlClient(client.id, timerId, op, secs: op == 'reset' ? null : 60));
-    }
+    final overlay = Navigator.of(context, rootNavigator: true).overlay!.context.findRenderObject()! as RenderBox;
+    final anchor = box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
+    showAdjustPanel(context, anchor: anchor, store: store, api: api, clientId: client.id, timerId: timerId);
   }
 
   @override
@@ -333,8 +302,8 @@ class _TimerChip extends StatelessWidget {
         separate: separate,
         serverNow: store.clock.now,
       ),
-      tooltip: def == null ? null : 'Reset, add or subtract time on this client',
-      onPressed: def == null ? null : () => _actions(context, def, run, separate),
+      tooltip: def == null ? null : 'Adjust this timer on this client',
+      onPressed: def == null ? null : () => _adjust(context),
       visualDensity: VisualDensity.compact,
       backgroundColor: const Color(0xFF20242C),
       side: BorderSide(color: firing ? Palette.amber : Palette.border),
@@ -384,14 +353,11 @@ class _ChipLabel extends StatelessWidget {
             decoration: BoxDecoration(color: c.bg, borderRadius: BorderRadius.circular(4)),
             child: Ticking(
               active: run.state == RunState.running,
-              builder: (_) => Text(
-                switch ((run.state, kind)) {
-                  (RunState.firing, _) => 'FIRING',
-                  (RunState.idle, AtTime(:final time)) => formatHm(time),
-                  _ => formatRemaining(run.remainingAt(serverNow())),
-                },
-                style: TextStyle(color: c.fg, fontSize: 11, fontFamily: monoFamily, fontWeight: FontWeight.w700),
-              ),
+              builder: (_) => Text(switch ((run.state, kind)) {
+                (RunState.firing, _) => 'FIRING',
+                (RunState.idle, AtTime(:final time)) => formatHm(time),
+                _ => formatRemaining(run.remainingAt(serverNow())),
+              }, style: TextStyle(color: c.fg, fontSize: 11, fontFamily: monoFamily, fontWeight: FontWeight.w700)),
             ),
           ),
         ],

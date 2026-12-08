@@ -157,6 +157,21 @@ impl TimerRun {
         Ok(())
     }
 
+    /// Set the time left, keeping the same run. The run's length changes by as much as the time
+    /// left does, so progress stays in proportion. A firing run has to be snoozed instead.
+    pub fn set_remaining(&mut self, left_ms: u64, now: DateTime<Utc>) -> Result {
+        if self.state == RunState::Firing {
+            return Err(self.err("set the time of"));
+        }
+        let elapsed = self.total_ms.saturating_sub(self.remaining_at(now));
+        self.total_ms = elapsed + left_ms;
+        match self.state {
+            RunState::Running => self.ends_at = Some(now + Duration::milliseconds(left_ms as i64)),
+            _ => self.remaining_ms = left_ms,
+        }
+        Ok(())
+    }
+
     /// Running -> Firing once the deadline has passed.
     pub fn fire(&mut self) -> Result {
         if self.state != RunState::Running {
@@ -287,6 +302,27 @@ mod tests {
         r.fire().unwrap();
         assert_eq!(r.subtract(1, t(60)), Err(NotEnoughTime));
         assert_eq!(r.state, RunState::Firing);
+    }
+
+    #[test]
+    fn set_remaining_keeps_the_run_and_elapsed_time() {
+        let mut r = run();
+        r.set_remaining(300_000, t(0)).unwrap();
+        assert_eq!((r.state, r.remaining_ms, r.total_ms), (RunState::Idle, 300_000, 300_000));
+
+        r.start(t(0)).unwrap();
+        let id = r.run_id;
+        r.set_remaining(30_000, t(100)).unwrap();
+        assert_eq!((r.ends_at, r.total_ms), (Some(t(130)), 130_000));
+
+        r.pause(t(110)).unwrap();
+        r.set_remaining(600_000, t(200)).unwrap();
+        assert_eq!((r.state, r.remaining_ms, r.total_ms), (RunState::Paused, 600_000, 710_000));
+        assert_eq!(r.run_id, id, "still the same run");
+
+        r.start(t(200)).unwrap();
+        r.fire().unwrap();
+        assert!(r.set_remaining(60_000, t(800)).is_err(), "firing runs are snoozed instead");
     }
 
     #[test]

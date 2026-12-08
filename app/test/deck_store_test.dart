@@ -91,7 +91,7 @@ void main() {
     expect(button("Reset this client's timers").onPressed, isNotNull);
   });
 
-  testWidgets("a timer chip offers reset and +1/-1 minute for the client's run", (tester) async {
+  testWidgets("a timer chip opens a panel to adjust the client's run", (tester) async {
     final store = DeckStore(server: 'unused:1', token: 't');
     addTearDown(store.dispose);
     store.onEvent({
@@ -137,8 +137,12 @@ void main() {
         ),
       ),
     );
-    bool enabled(String text) =>
-        tester.widget<PopupMenuItem<String>>(find.widgetWithText(PopupMenuItem<String>, text)).enabled;
+    bool enabled(String text) => tester
+        .widget<ButtonStyleButton>(
+          find.ancestor(of: find.text(text), matching: find.byWidgetPredicate((w) => w is ButtonStyleButton)),
+        )
+        .enabled;
+    final timeBox = find.byKey(const ValueKey('adjust-time'));
     Future<void> open(String chip) async {
       await tester.tap(find.widgetWithText(InputChip, chip));
       await tester.pumpAndSettle();
@@ -150,26 +154,53 @@ void main() {
     }
 
     await open('Firing');
-    expect(enabled('Reset'), isTrue);
-    expect(enabled('Snooze 1 minute'), isTrue);
-    expect(enabled('Subtract 1 minute'), isFalse);
+    expect(find.text('Snooze'), findsOneWidget);
+    expect(enabled('+1m'), isTrue);
+    expect(enabled('+5m'), isTrue);
+    expect(enabled('−1m'), isFalse);
+    expect(enabled('Dismiss'), isTrue);
+    expect(timeBox, findsNothing, reason: 'a firing timer is snoozed, not set');
     await close();
 
     await open('Idle');
     expect(enabled('Reset'), isFalse);
-    expect(enabled('Add 1 minute'), isTrue);
-    expect(enabled('Subtract 1 minute'), isFalse, reason: 'would leave no time');
+    expect(enabled('+1m'), isTrue);
+    expect(enabled('−1m'), isFalse, reason: 'would leave no time');
+    expect(enabled('Start'), isTrue);
+    await tester.tap(timeBox);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '01:00',
+      reason: 'typing starts from the time left',
+    );
+    await tester.enterText(find.byType(TextField), 'soon');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Type minutes'), findsOneWidget);
+    // The ✓ button checks the input the same way, and ✕ backs out of typing.
+    await tester.tap(find.byTooltip('Set time left'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Type minutes'), findsOneWidget);
+    await tester.tap(find.byTooltip('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(find.textContaining('Type minutes'), findsNothing);
+    expect(timeBox, findsOneWidget);
     await close();
 
     await open('Long');
     expect(enabled('Reset'), isTrue, reason: 'idle but its time was changed');
-    expect(enabled('Subtract 1 minute'), isTrue);
+    expect(enabled('−1m'), isTrue);
+    expect(enabled('−5m'), isFalse);
     await close();
 
     await open('Sched');
     expect(enabled('Reset'), isFalse);
-    expect(enabled('Add 1 minute'), isFalse, reason: 'scheduled timers only snooze while firing');
-    expect(enabled('Subtract 1 minute'), isFalse);
+    expect(enabled('+1m'), isFalse, reason: 'scheduled timers only snooze while firing');
+    expect(enabled('−1m'), isFalse);
+    expect(enabled('Arm'), isTrue);
+    expect(timeBox, findsNothing);
     await close();
   });
 

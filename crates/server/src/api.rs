@@ -235,13 +235,20 @@ async fn bulk_client(State(s): State<AppState>, Path((id, op)): Path<(ClientId, 
     Ok(Json(s.hub().bulk_client(id, op, Utc::now())?))
 }
 
-/// Reset, dismiss, or add or subtract time on one of a client's timers, for that client only.
+/// Start, pause, reset or dismiss one of a client's timers, or change its time left, for that
+/// client only.
 async fn control_client_timer(
     State(s): State<AppState>,
     Path((id, timer_id, op)): Path<(ClientId, TimerId, String)>,
     Query(q): Query<SecsQuery>,
 ) -> ApiResult<TimerRun> {
     let op = match op.as_str() {
+        "start" | "resume" => Control::Start,
+        "pause" => Control::Pause,
+        "set" => match q.secs {
+            Some(secs) => Control::Set { secs },
+            None => return Err(ApiError(StatusCode::BAD_REQUEST, "set needs secs".into())),
+        },
         "reset" => Control::Reset,
         "dismiss" => Control::Dismiss,
         "add" => Control::Add { secs: q.secs.unwrap_or(60) },

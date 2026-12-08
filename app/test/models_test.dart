@@ -99,4 +99,16 @@ void main() {
     expect(BulkOp.reset.appliesTo(countdown, run(RunState.firing, remainingMs: 0)), isTrue);
     expect(BulkOp.reset.appliesTo(scheduled, run(RunState.running)), isTrue);
   });
+
+  test('parseTimeLeft takes minutes, clock times and units', () {
+    expect(parseTimeLeft('12'), const Duration(minutes: 12));
+    expect(parseTimeLeft(' 12:30 '), const Duration(minutes: 12, seconds: 30));
+    expect(parseTimeLeft('1:05:00'), const Duration(hours: 1, minutes: 5));
+    expect(parseTimeLeft('1h30m'), const Duration(hours: 1, minutes: 30));
+    expect(parseTimeLeft('90s'), const Duration(seconds: 90));
+    expect(parseTimeLeft('1H 5M'), const Duration(hours: 1, minutes: 5));
+    for (final bad in ['', '0', '0:00', '12:60', '1:2:3:4', 'soon', 'h', '-5', '1234567']) {
+      expect(parseTimeLeft(bad), isNull, reason: bad);
+    }
+  });
 }

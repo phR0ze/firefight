@@ -351,3 +351,29 @@ String formatRemaining(Duration d) {
   if (up.inHours >= 1) return '${up.inHours}h ${up.inMinutes.remainder(60).toString().padLeft(2, '0')}m';
   return formatClock(up);
 }
+
+/// Longest time left the server accepts when setting one by hand.
+const maxTimeLeft = Duration(hours: 99, minutes: 59, seconds: 59);
+
+/// A typed time left: plain minutes (`12`), `m:ss` (`12:30`), `h:mm:ss` (`1:05:00`) or units
+/// (`1h30m`, `90s`). Null when it is none of those, or zero.
+Duration? parseTimeLeft(String input) {
+  final s = input.replaceAll(' ', '').toLowerCase();
+  Duration d;
+  if (RegExp(r'^\d{1,6}(:\d{1,2}){0,2}$').hasMatch(s)) {
+    final p = s.split(':').map(int.parse).toList();
+    if (p.skip(1).any((n) => n >= 60)) return null;
+    d = switch (p) {
+      [final m] => Duration(minutes: m),
+      [final m, final sec] => Duration(minutes: m, seconds: sec),
+      [final h, final m, final sec] => Duration(hours: h, minutes: m, seconds: sec),
+      _ => Duration.zero,
+    };
+  } else {
+    final m = RegExp(r'^(?:(\d{1,6})h)?(?:(\d{1,6})m)?(?:(\d{1,6})s)?$').firstMatch(s);
+    if (m == null) return null;
+    int g(int i) => int.parse(m.group(i) ?? '0');
+    d = Duration(hours: g(1), minutes: g(2), seconds: g(3));
+  }
+  return d > Duration.zero ? d : null;
+}
