@@ -1,93 +1,70 @@
-# firefight build recipes. Each runs inside the flake's dev shell, entering it when needed.
+# firefight build recipes. Recipes that need the flake's dev shell enter it when run outside of it.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Already inside `nix develop`? Then run commands directly.
-dev := if env("IN_NIX_SHELL", "") != "" { "" } else { "nix develop " + justfile_directory() + " --command" }
+# Colors fall back to empty strings when there is no terminal (e.g. CI or scripts)
+red := `tput setaf 1 2>/dev/null || true`
+cyan := `tput setaf 6 2>/dev/null || true`
+nc := `tput sgr0 2>/dev/null || true`
 
 # Throwaway server data dir, agent config and run state for `just run`
 data := "/tmp/ff-test"
 
-# List the recipes
+# List available commands
 default:
-    @just --list
+    @just --list --unsorted
 
-# Build release artifacts: `linux` (default) for the server, agent and Linux app; `mobile` for the Android APK;
-# `icons` regenerates the Android launcher and Linux tray icons from app/assets/icon/*.svg
-build target="linux":
-    {{ if target == "linux" { "just _build-linux" } else if target == "mobile" { "just _build-mobile" } else if target == "icons" { "just _build-icons" } else { error("unknown build target '" + target + "', expected linux, mobile or icons") } }}
-
-_build-linux:
-    {{ dev }} cargo build --release
-    cd app && {{ dev }} flutter build linux --release
-
-# Signed with the debug key, for sideloading
-_build-mobile:
-    {{ dev }} just _apk
-    mkdir -p build
-    cp app/build/app/outputs/flutter-apk/app-release.apk build/firefight.apk
-    @echo "APK: build/firefight.apk (install with: adb install build/firefight.apk)"
-
-_build-icons:
-    {{ dev }} just _icons
-
-# flutter_launcher_icons writes the square, adaptive (foreground + #0F1115 background) and themed
-# icons. It has no round-icon option, so the legacy android:roundIcon set is rendered here directly.
-[working-directory: 'app']
-_icons:
+# Build a target: just build [linux [release|debug]|android [release|debug]|icons]
+build target="linux" mode="release":
     #!/usr/bin/env bash
     set -euo pipefail
-    mkdir -p build/icon
-    for f in assets/icon/*.svg; do
-        resvg -w 1024 -h 1024 "$f" "build/icon/$(basename "$f" .svg).png"
-    done
-    dart run flutter_launcher_icons
-    res=android/app/src/main/res
-    for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
-        resvg -w "${d#*:}" -h "${d#*:}" assets/icon/icon-round.svg "$res/mipmap-${d%%:*}/ic_launcher_round.png"
-    done
-    cp "$res/mipmap-anydpi-v26/ic_launcher.xml" "$res/mipmap-anydpi-v26/ic_launcher_round.xml"
-    # Bundled as a Flutter asset for the Linux client display's tray icon
-    resvg -w 64 -h 64 assets/icon/tray-icon.svg assets/tray_icon.png
+    usage() { echo "{{red}}$1{{nc}}"; echo "Usage: just build [linux [release|debug]|android [release|debug]|icons]"; exit 1; }
+    case "{{target}}" in linux|android|icons) ;; *) usage "Unknown build target: {{target}}" ;; esac
+    [[ "{{mode}}" =~ ^(release|debug)$ ]] || usage "Unknown mode: {{mode}} (use release or debug)"
+    [ -n "${IN_NIX_SHELL:-}" ] || exec nix develop "{{justfile_directory()}}" --command just build "{{target}}" "{{mode}}"
+    case "{{target}}" in
+      linux)
+        echo "{{cyan}}:: Building the server, agent and Linux app ({{mode}})...{{nc}}"
+        cargo build {{ if mode == "release" { "--release" } else { "" } }}
+        (cd app && flutter build linux --{{mode}})
+        ;;
+      android)
+        # Both modes are signed with the debug key, for sideloading
+        echo "{{cyan}}:: Building the Android APK ({{mode}})...{{nc}}"
+        just _apk {{mode}}
+        mkdir -p build
+        cp app/build/app/outputs/flutter-apk/app-{{mode}}.apk build/firefight-{{mode}}.apk
+        echo " > APK at {{cyan}}build/firefight-{{mode}}.apk{{nc}}"
+        ;;
+      icons)
+        echo "{{cyan}}:: Rendering the Android launcher and Linux tray icons from app/assets/icon/*.svg...{{nc}}"
+        just _icons
+        ;;
+    esac
 
-# The tray plugins only run in the Linux client display (see app/lib/main.dart), but their native
-# library, cnativeapi, has a build hook that compiles its C++ core with the NDK for every Android ABI.
-# The APK build swaps in a copy of the package without the hook: its Dart bindings still compile,
-# and nothing on Android ever loads the library. pubspec.lock is restored afterwards.
-[working-directory: 'app']
-_apk:
+# Install a build on a USB-connected device: just install android [release|debug]
+install target mode="release":
     #!/usr/bin/env bash
     set -euo pipefail
-    version=$(awk '/^  cnativeapi:/ { found = 1 } found && $1 == "version:" { gsub(/"/, "", $2); print $2; exit }' pubspec.lock)
-    src="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/cnativeapi-$version"
-    [ -d "$src" ] || flutter pub get >/dev/null
-    stub=build/android-stubs/cnativeapi
-    rm -rf "$stub" && mkdir -p "$stub"
-    cp -r "$src/lib" "$stub/"
-    chmod -R u+w "$stub"
-    # A path dependency can't be part of the package's upstream workspace.
-    sed '/^resolution: workspace/d' "$src/pubspec.yaml" > "$stub/pubspec.yaml"
+    usage() { echo "{{red}}$1{{nc}}"; echo "Usage: just install android [release|debug]"; exit 1; }
+    [ "{{target}}" = android ] || usage "Unknown install target: {{target}}"
+    [[ "{{mode}}" =~ ^(release|debug)$ ]] || usage "Unknown mode: {{mode}} (use release or debug)"
+    [ -n "${IN_NIX_SHELL:-}" ] || exec nix develop "{{justfile_directory()}}" --command just install "{{target}}" "{{mode}}"
+    just build android {{mode}}
+    echo "{{cyan}}:: Installing the Android APK ({{mode}}) on the connected device...{{nc}}"
+    adb install -r build/firefight-{{mode}}.apk
 
-    cp pubspec.lock build/pubspec.lock.orig
-    restore() {
-        rm -f pubspec_overrides.yaml
-        mv build/pubspec.lock.orig pubspec.lock
-        flutter pub get >/dev/null
-    }
-    trap restore EXIT
-    printf 'dependency_overrides:\n  cnativeapi:\n    path: %s\n' "$stub" > pubspec_overrides.yaml
-    # Android only installs an APK over the existing app when its version code is higher, so
-    # each build takes minutes since the epoch (always rising, and far below Android's limit).
-    flutter build apk --release --build-number=$(( $(date +%s) / 60 ))
-
-# Run a component locally: server, deck, agent, client or mobile. Restarts it if already running.
+# Run a component locally, restarting it if already running: just run [server|deck|agent|client|android]
 run target:
     #!/usr/bin/env bash
     set -euo pipefail
-
-    if [ -z "${IN_NIX_SHELL:-}" ]; then
-      exec nix develop "{{justfile_directory()}}" --command just run "{{target}}"
-    fi
+    case "{{target}}" in server|deck|agent|client|android) ;; *)
+      echo "{{red}}Unknown run target: {{target}}{{nc}}"
+      echo "Usage: just run [server|deck|agent|client|android]"
+      exit 1
+      ;;
+    esac
+    [ -n "${IN_NIX_SHELL:-}" ] || exec nix develop "{{justfile_directory()}}" --command just run "{{target}}"
 
     case "{{target}}" in
       server)
@@ -96,7 +73,7 @@ run target:
       deck)
         token="{{data}}/admin_token"
         if [ ! -f "$token" ]; then
-          echo "no admin token in {{data}} yet; start the server first: just run server" >&2
+          echo "{{red}}No admin token in {{data}} yet; start the server first: just run server{{nc}}" >&2
           exit 1
         fi
         cd app
@@ -109,20 +86,23 @@ run target:
         cd app
         cmd=(flutter run -d linux -a --mode=client)
         ;;
-      mobile)
-        # The emulator is slow to boot, so it is left running between restarts.
-        device=$(adb devices | awk '/^emulator-/ { print $1; exit }')
-        if [ -z "$device" ]; then
-          nix run .#emulator
-          device=$(adb devices | awk '/^emulator-/ { print $1; exit }')
+      android)
+        # A USB-connected phone wins over an emulator. The emulator is slow to boot, so it is
+        # left running between restarts.
+        devices() { adb devices | awk 'NR > 1 && $2 == "device" { print $1 }'; }
+        device=$(devices | grep -v '^emulator-' | head -n1 || true)
+        if [ -n "$device" ]; then
+          echo "{{cyan}}:: Running on device $device; use the server's LAN address{{nc}}"
+        else
+          device=$(devices | grep '^emulator-' | head -n1 || true)
+          if [ -z "$device" ]; then
+            nix run .#emulator
+            device=$(devices | grep '^emulator-' | head -n1)
+          fi
+          echo "{{cyan}}:: Running in the emulator; the server is at 10.0.2.2:7878{{nc}}"
         fi
-        echo "inside the emulator the server is at 10.0.2.2:7878"
         cd app
         cmd=(flutter run -d "$device")
-        ;;
-      *)
-        echo "unknown target '{{target}}'; expected server, deck, agent, client or mobile" >&2
-        exit 1
         ;;
     esac
 
@@ -148,3 +128,105 @@ run target:
     export FIREFIGHT_RUN="{{target}}"
     echo $$ > "$pidfile"
     exec "${cmd[@]}"
+
+# Bump a version: just bump [rust|app] [patch|minor|major] (rust: server and agent; app: control deck and mobile)
+bump target level="patch":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    usage() { echo "{{red}}$1{{nc}}"; echo "Usage: just bump [rust|app] [patch|minor|major]"; exit 1; }
+    case "{{target}}" in
+      rust) old=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1) ;;
+      app) old=$(sed -n 's/^version: \([^+]*\).*$/\1/p' app/pubspec.yaml) ;;
+      *) usage "Unknown bump target: {{target}}" ;;
+    esac
+    IFS=. read -r major minor patch <<< "$old"
+    case "{{level}}" in
+      major) major=$((major + 1)); minor=0; patch=0 ;;
+      minor) minor=$((minor + 1)); patch=0 ;;
+      patch) patch=$((patch + 1)) ;;
+      *) usage "Unknown level: {{level}}" ;;
+    esac
+    new="$major.$minor.$patch"
+    case "{{target}}" in
+      rust)
+        sed -i "0,/^version = \".*\"$/s//version = \"$new\"/" Cargo.toml
+        sed -i "/^name = \"firefight-\(agent\|core\|server\)\"$/{n;s/^version = \".*\"$/version = \"$new\"/}" Cargo.lock
+        echo "{{cyan}}:: Bumped server and agent $old -> $new{{nc}}"
+        ;;
+      app)
+        # APK builds stamp their own build number (see _apk); this one covers `flutter run` and Linux
+        build=$(sed -n 's/^version: .*+\([0-9]*\)$/\1/p' app/pubspec.yaml)
+        build=$((build + 1))
+        sed -i "s/^version: .*/version: $new+$build/" app/pubspec.yaml
+        echo "{{cyan}}:: Bumped control deck and mobile $old -> $new{{nc}} (build $build)"
+        ;;
+    esac
+
+# Remove artifacts: just clean [build|all] (all: also cargo and flutter build caches)
+clean target="build":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{target}}" in
+      build)
+        echo "{{cyan}}:: Removing build output (build/, result)...{{nc}}"
+        rm -rf build result
+        ;;
+      all)
+        echo "{{cyan}}:: Removing build output and caches (build/, result, target/, app/build/, app/.dart_tool/)...{{nc}}"
+        rm -rf build result target app/build app/.dart_tool
+        ;;
+      *)
+        echo "{{red}}Unknown clean target: {{target}}{{nc}}"
+        echo "Usage: just clean [build|all]"
+        exit 1
+        ;;
+    esac
+
+# flutter_launcher_icons writes the square, adaptive (foreground + #0F1115 background) and themed
+# icons. It has no round-icon option, so the legacy android:roundIcon set is rendered here directly.
+[working-directory: 'app']
+_icons:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p build/icon
+    for f in assets/icon/*.svg; do
+        resvg -w 1024 -h 1024 "$f" "build/icon/$(basename "$f" .svg).png"
+    done
+    dart run flutter_launcher_icons
+    res=android/app/src/main/res
+    for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+        resvg -w "${d#*:}" -h "${d#*:}" assets/icon/icon-round.svg "$res/mipmap-${d%%:*}/ic_launcher_round.png"
+    done
+    cp "$res/mipmap-anydpi-v26/ic_launcher.xml" "$res/mipmap-anydpi-v26/ic_launcher_round.xml"
+    # Bundled as a Flutter asset for the Linux client display's tray icon
+    resvg -w 64 -h 64 assets/icon/tray-icon.svg assets/tray_icon.png
+
+# The tray plugins only run in the Linux client display (see app/lib/main.dart), but their native
+# library, cnativeapi, has a build hook that compiles its C++ core with the NDK for every Android ABI.
+# The APK build swaps in a copy of the package without the hook: its Dart bindings still compile,
+# and nothing on Android ever loads the library. pubspec.lock is restored afterwards.
+[working-directory: 'app']
+_apk mode:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=$(awk '/^  cnativeapi:/ { found = 1 } found && $1 == "version:" { gsub(/"/, "", $2); print $2; exit }' pubspec.lock)
+    src="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/cnativeapi-$version"
+    [ -d "$src" ] || flutter pub get >/dev/null
+    stub=build/android-stubs/cnativeapi
+    rm -rf "$stub" && mkdir -p "$stub"
+    cp -r "$src/lib" "$stub/"
+    chmod -R u+w "$stub"
+    # A path dependency can't be part of the package's upstream workspace.
+    sed '/^resolution: workspace/d' "$src/pubspec.yaml" > "$stub/pubspec.yaml"
+
+    cp pubspec.lock build/pubspec.lock.orig
+    restore() {
+        rm -f pubspec_overrides.yaml
+        mv build/pubspec.lock.orig pubspec.lock
+        flutter pub get >/dev/null
+    }
+    trap restore EXIT
+    printf 'dependency_overrides:\n  cnativeapi:\n    path: %s\n' "$stub" > pubspec_overrides.yaml
+    # Android only installs an APK over the existing app when its version code is higher, so
+    # each build takes minutes since the epoch (always rising, and far below Android's limit).
+    flutter build apk --{{mode}} --build-number=$(( $(date +%s) / 60 ))

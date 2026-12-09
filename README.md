@@ -101,8 +101,8 @@ and assignments stay in sync across every deck and client display. The phone onl
 address and admin token.
 
 ```bash
-just build mobile                          # signed with the debug key, for sideloading
-adb install build/firefight.apk
+just build android                         # build/firefight-release.apk, signed with the debug key
+just install android                       # build it and install it on a USB-connected phone
 ```
 
 On first launch enter the server's LAN address (`<server-host>:7878`) and the admin token from the
@@ -191,15 +191,17 @@ Each component runs in the foreground of its own terminal. Running a target agai
 run of it first, so `just run <target>` also restarts it. Outside the dev shell the targets enter it
 themselves.
 
-| Command           | Runs                                                                           |
-|-------------------|--------------------------------------------------------------------------------|
-| `just run server` | Server with a throwaway data dir (`/tmp/ff-test`)                              |
-| `just run deck`   | Control deck, debug build with hot reload (press `r` to reload after edits)    |
-| `just run agent`  | Agent named "Test box" with a throwaway config                                 |
-| `just run client` | Optional: the client display                                                   |
-| `just run mobile` | Optional: the Android control deck in an emulator, with hot reload             |
+| Command            | Runs                                                                                           |
+|--------------------|------------------------------------------------------------------------------------------------|
+| `just run server`  | Server with a throwaway data dir (`/tmp/ff-test`)                                              |
+| `just run deck`    | Control deck, debug build with hot reload (press `r` to reload after edits)                    |
+| `just run agent`   | Agent named "Test box" with a throwaway config                                                 |
+| `just run client`  | Optional: the client display                                                                   |
+| `just run android` | Optional: the Android control deck on a USB-connected phone or in an emulator, with hot reload |
 
-Start the server first: the deck reads its admin token from the data dir. `just run mobile` boots the
-emulator (KVM accelerated; the device persists in `~/.local/share/firefight-emulator`) unless it is
-already running, and leaves it running on restarts. Inside the emulator the host is `10.0.2.2`, so
-connect the app to `10.0.2.2:7878`. The exact commands are in the [`justfile`](justfile).
+Start the server first: the deck reads its admin token from the data dir. `just run android` uses a
+USB-connected phone when there is one; otherwise it boots the emulator (KVM accelerated; the device
+persists in `~/.local/share/firefight-emulator`) unless it is already running, and leaves it running on
+restarts. Inside the emulator the host is `10.0.2.2`, so connect the app to `10.0.2.2:7878`. The exact
+commands are in the [`justfile`](justfile); bare `just` lists the rest, including `install`,
+`bump [rust|app] [patch|minor|major]` and `clean`.
