@@ -13,7 +13,7 @@ default:
     @just --list
 
 # Build release artifacts: `linux` (default) for the server, agent and Linux app; `mobile` for the Android APK;
-# `icons` regenerates the Android launcher icons from app/assets/icon/*.svg
+# `icons` regenerates the Android launcher and Linux tray icons from app/assets/icon/*.svg
 build target="linux":
     {{ if target == "linux" { "just _build-linux" } else if target == "mobile" { "just _build-mobile" } else if target == "icons" { "just _build-icons" } else { error("unknown build target '" + target + "', expected linux, mobile or icons") } }}
 
@@ -47,6 +47,8 @@ _icons:
         resvg -w "${d#*:}" -h "${d#*:}" assets/icon/icon-round.svg "$res/mipmap-${d%%:*}/ic_launcher_round.png"
     done
     cp "$res/mipmap-anydpi-v26/ic_launcher.xml" "$res/mipmap-anydpi-v26/ic_launcher_round.xml"
+    # Bundled as a Flutter asset for the Linux client display's tray icon
+    resvg -w 64 -h 64 assets/icon/tray-icon.svg assets/tray_icon.png
 
 # The tray plugins only run in the Linux client display (see app/lib/main.dart), but their native
 # library, cnativeapi, has a build hook that compiles its C++ core with the NDK for every Android ABI.
