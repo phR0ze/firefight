@@ -36,7 +36,10 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
   late final api = AdminApi(server: widget.server, token: widget.token);
 
   /// Selected tab in the compact (phone) layout: 0 timers, 1 clients.
-  int _tab = 0;
+  // Compact layout tabs: clients first (the default), timers second.
+  static const _clientsTab = 0;
+  static const _timersTab = 1;
+  int _tab = _clientsTab;
 
   /// Set once the app leaves the foreground, e.g. Android suspending it.
   bool _backgrounded = false;
@@ -110,7 +113,7 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
           final clients = ClientsPanel(store: store, api: api);
           final Widget body;
           if (compact) {
-            body = _tab == 0 ? grid : clients;
+            body = _tab == _timersTab ? grid : clients;
           } else if (box.maxWidth >= 1100) {
             body = Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -150,7 +153,7 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            floatingActionButton: compact && _tab == 0 && store.connected
+            floatingActionButton: compact && _tab == _timersTab && store.connected
                 ? FloatingActionButton(onPressed: () => _edit(), tooltip: 'New timer', child: const Icon(Icons.add))
                 : null,
             bottomNavigationBar: compact
@@ -158,7 +161,6 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                     selectedIndex: _tab,
                     onDestinationSelected: (i) => setState(() => _tab = i),
                     destinations: [
-                      const NavigationDestination(icon: Icon(Icons.timer_outlined), label: 'Timers'),
                       NavigationDestination(
                         icon: Badge(
                           isLabelVisible: pending > 0,
@@ -167,6 +169,7 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                         ),
                         label: 'Clients',
                       ),
+                      const NavigationDestination(icon: Icon(Icons.timer_outlined), label: 'Timers'),
                     ],
                   )
                 : null,

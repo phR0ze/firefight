@@ -1,0 +1,9 @@
+<!-- Legacy round launcher icon (android:roundIcon, Android 7.1): the glyph on a dark circle. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <circle cx="54" cy="54" r="52" fill="#0F1115"/>
+  <g fill="#FFB224" transform="translate(54 54) scale(0.92) translate(-50 -47)">
+    <path fill-rule="evenodd" d="M50 10C54 24 74 36 74 60A24 24 0 0 1 26 60C26 48 32 40 38 34C38 42 41 46 45 48C44 34 46 22 50 10ZM35 62A15 15 0 1 0 65 62A15 15 0 1 0 35 62Z"/>
+    <path d="M50 52A10 10 0 1 1 40 62" fill="none" stroke="#FFB224" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="50" cy="62" r="2.6"/>
+  </g>
+</svg>

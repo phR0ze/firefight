@@ -12,9 +12,10 @@ data := "/tmp/ff-test"
 default:
     @just --list
 
-# Build release artifacts: `linux` (default) for the server, agent and Linux app; `mobile` for the Android APK
+# Build release artifacts: `linux` (default) for the server, agent and Linux app; `mobile` for the Android APK;
+# `icons` regenerates the Android launcher icons from app/assets/icon/*.svg
 build target="linux":
-    {{ if target == "linux" { "just _build-linux" } else if target == "mobile" { "just _build-mobile" } else { error("unknown build target '" + target + "', expected linux or mobile") } }}
+    {{ if target == "linux" { "just _build-linux" } else if target == "mobile" { "just _build-mobile" } else if target == "icons" { "just _build-icons" } else { error("unknown build target '" + target + "', expected linux, mobile or icons") } }}
 
 _build-linux:
     {{ dev }} cargo build --release
@@ -26,6 +27,26 @@ _build-mobile:
     mkdir -p build
     cp app/build/app/outputs/flutter-apk/app-release.apk build/firefight.apk
     @echo "APK: build/firefight.apk (install with: adb install build/firefight.apk)"
+
+_build-icons:
+    {{ dev }} just _icons
+
+# flutter_launcher_icons writes the square, adaptive (foreground + #0F1115 background) and themed
+# icons. It has no round-icon option, so the legacy android:roundIcon set is rendered here directly.
+[working-directory: 'app']
+_icons:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p build/icon
+    for f in assets/icon/*.svg; do
+        resvg -w 1024 -h 1024 "$f" "build/icon/$(basename "$f" .svg).png"
+    done
+    dart run flutter_launcher_icons
+    res=android/app/src/main/res
+    for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+        resvg -w "${d#*:}" -h "${d#*:}" assets/icon/icon-round.svg "$res/mipmap-${d%%:*}/ic_launcher_round.png"
+    done
+    cp "$res/mipmap-anydpi-v26/ic_launcher.xml" "$res/mipmap-anydpi-v26/ic_launcher_round.xml"
 
 # The tray plugins only run in the Linux client display (see app/lib/main.dart), but their native
 # library, cnativeapi, has a build hook that compiles its C++ core with the NDK for every Android ABI.

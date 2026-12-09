@@ -1,7 +1,7 @@
 name: firefight
 description: "firefight control deck and client display."
 publish_to: 'none'
-version: 0.4.0+5
+version: 0.4.2+7
 
 environment:
   sdk: ^3.13.3
@@ -20,8 +20,23 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
 
 flutter:
   uses-material-design: true
   assets:
     - assets/tray_icon.png
+
+# Android launcher icons, drawn in assets/icon/*.svg. Regenerate with `just build icons`, which
+# renders the SVGs to build/icon/*.png and then runs this generator.
+flutter_launcher_icons:
+  image_path: build/icon/icon.png
+  android: true
+  ios: false
+  min_sdk_android: 21
+  # Android 8+ masks the foreground to the launcher's shape; the glyph stays in the safe zone
+  adaptive_icon_background: "#0F1115"
+  adaptive_icon_foreground: build/icon/icon-foreground.png
+  adaptive_icon_foreground_inset: 0
+  # Android 13+ themed icons tint this alpha-only version
+  adaptive_icon_monochrome: build/icon/icon-monochrome.png

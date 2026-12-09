@@ -94,6 +94,9 @@
         # Android build dependencies
         jdk17                             # Gradle / Android Gradle Plugin runtime
         androidSdk.androidsdk             # Android SDK (platform, build-tools, platform-tools)
+
+        # App icons
+        resvg                             # Renders the icon SVGs in app/assets/icon to PNG
       ];
 
       # Set flutter and dart SDK locations to get correct versions
