@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api/stores.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../widgets/logo.dart';
 import '../widgets/timer_card.dart';
 
 /// Display for a client machine: shows the timers assigned to it by the server,
@@ -68,7 +69,7 @@ class _ClientPageState extends State<ClientPage> {
               padding: const EdgeInsets.fromLTRB(28, 18, 20, 18),
               child: Row(
                 children: [
-                  const Icon(Icons.timer_outlined, color: Palette.amber),
+                  const FirefightLogo(color: Palette.amber),
                   const SizedBox(width: 10),
                   Text(
                     store.name.isEmpty ? 'Firefight' : store.name,

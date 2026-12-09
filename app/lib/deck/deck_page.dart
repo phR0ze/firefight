@@ -6,6 +6,7 @@ import '../api/admin_api.dart';
 import '../api/stores.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../widgets/logo.dart';
 import '../widgets/timer_card.dart';
 import 'client_card.dart';
 import 'timer_editor.dart';
@@ -169,7 +170,7 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                         ),
                         label: 'Clients',
                       ),
-                      const NavigationDestination(icon: Icon(Icons.timer_outlined), label: 'Timers'),
+                      const NavigationDestination(icon: FirefightLogo(), label: 'Timers'),
                     ],
                   )
                 : null,
@@ -251,7 +252,7 @@ class _Header extends StatelessWidget {
       padding: compact ? const EdgeInsets.fromLTRB(16, 8, 4, 8) : const EdgeInsets.fromLTRB(28, 18, 28, 18),
       child: Row(
         children: [
-          const Icon(Icons.timer_outlined, color: Palette.amber),
+          const FirefightLogo(color: Palette.amber),
           const SizedBox(width: 10),
           const Text('Firefight', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
           const SizedBox(width: 16),
@@ -502,7 +503,7 @@ class _DeckTimerCard extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.timer_outlined, size: 16, color: Palette.amber),
+            const FirefightLogo(size: 16, color: Palette.amber),
             const SizedBox(width: 8),
             Text(def.name, style: const TextStyle(color: Palette.text, fontSize: 14)),
           ],

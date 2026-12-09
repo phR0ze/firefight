@@ -7,6 +7,7 @@ import 'client/tray.dart';
 import 'deck/deck_page.dart';
 import 'settings.dart';
 import 'theme.dart';
+import 'widgets/logo.dart';
 
 /// Arguments: `--mode=server|client`, `--server=<host:port>`, `--token=<admin token>`,
 /// `--token-file=<path>`, `--agent-port=<port>`. Values given here are remembered for the next
@@ -140,7 +141,7 @@ class _SetupPageState extends State<SetupPage> {
               children: [
                 const Row(
                   children: [
-                    Icon(Icons.timer_outlined, color: Palette.amber),
+                    FirefightLogo(color: Palette.amber),
                     SizedBox(width: 10),
                     Text('Firefight', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
                   ],
