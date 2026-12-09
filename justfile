@@ -227,6 +227,9 @@ _apk mode:
     }
     trap restore EXIT
     printf 'dependency_overrides:\n  cnativeapi:\n    path: %s\n' "$stub" > pubspec_overrides.yaml
+    # flutter build only re-resolves packages when pubspec.yaml or pubspec.lock changed, not the
+    # overrides, so without this it keeps the real package and runs its NDK build hook anyway.
+    flutter pub get >/dev/null
     # Android only installs an APK over the existing app when its version code is higher, so
     # each build takes minutes since the epoch (always rising, and far below Android's limit).
     flutter build apk --{{mode}} --build-number=$(( $(date +%s) / 60 ))

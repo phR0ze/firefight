@@ -5,3 +5,6 @@ app/build/
 app/.dart_tool/
 .worktrees
 build
+
+# Written and removed by `just build android` (see _apk in the justfile)
+app/pubspec_overrides.yaml
