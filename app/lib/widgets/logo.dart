@@ -5,7 +5,7 @@ import '../theme.dart';
 /// The Firefight flame with its countdown face, as in the launcher and tray icons. Drawn from the
 /// same geometry as assets/icon/*.svg (a 100-unit square, cropped to the glyph), so it stays sharp
 /// at any size without an SVG dependency. Like [Icon], size and color default to the ambient
-/// [IconTheme], so it also works as a navigation destination.
+/// [IconTheme].
 class FirefightLogo extends StatelessWidget {
   const FirefightLogo({super.key, this.size, this.color});
 

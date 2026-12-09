@@ -170,7 +170,7 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                         ),
                         label: 'Clients',
                       ),
-                      const NavigationDestination(icon: FirefightLogo(), label: 'Timers'),
+                      const NavigationDestination(icon: Icon(Icons.timer_outlined), label: 'Timers'),
                     ],
                   )
                 : null,
