@@ -29,6 +29,16 @@ void main() {
     expect(jsonEncode(again.toJson()), jsonEncode(def.toJson()));
   });
 
+  test('built-in actions round-trip as bare tags', () {
+    for (final json in [
+      {'type': 'login'},
+      {'type': 'unlock'},
+    ]) {
+      expect(ActionKind.fromJson(json).toJson(), json);
+    }
+    expect(ActionKind.fromJson({'type': 'login'}), isA<LoginAction>());
+  });
+
   test('countdown draft JSON matches the server API', () {
     final def = TimerDef(id: '', name: 'Tea', kind: const Countdown(Duration(minutes: 4)));
     expect(def.toDraftJson(), {

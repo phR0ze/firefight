@@ -71,6 +71,16 @@ pub fn default_config_path() -> PathBuf {
         .join("firefight/agent.toml")
 }
 
+/// System mode: `agent.toml` in the service's state directory (`$STATE_DIRECTORY`), or in
+/// `/var/lib/firefight-agent`.
+pub fn system_config_path() -> PathBuf {
+    std::env::var("STATE_DIRECTORY")
+        .ok()
+        .and_then(|dirs| dirs.split(':').next().filter(|d| !d.is_empty()).map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("/var/lib/firefight-agent"))
+        .join("agent.toml")
+}
+
 pub fn hostname() -> String {
     fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "unknown".into())
 }

@@ -1,10 +1,13 @@
-//! Keeps the client display app running for as long as the agent runs.
+//! Keeps the client display app running: for as long as the agent runs, or in system mode, for as
+//! long as someone is logged in on the screen.
 
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+use crate::session::{Session, Sessions};
 
 /// Gives the desktop's tray host time to come up at login, or the tray icon is missed.
 const START_DELAY: Duration = Duration::from_secs(5);
@@ -20,9 +23,13 @@ pub struct Display {
 }
 
 impl Display {
+    fn args(&self, ui_port: u16) -> impl Iterator<Item = String> {
+        self.args.iter().cloned().chain([String::from("--mode=client"), format!("--agent-port={ui_port}")])
+    }
+
     fn command(&self, ui_port: u16) -> Command {
         let mut cmd = Command::new(&self.program);
-        cmd.args(&self.args).arg("--mode=client").arg(format!("--agent-port={ui_port}"));
+        cmd.args(self.args(ui_port));
         // The display must not outlive the agent, however the agent ends.
         // SAFETY: prctl is async-signal-safe and touches no memory of the parent.
         unsafe {
@@ -61,6 +68,51 @@ fn run(display: &Display, ui_port: u16) {
             backoff = Duration::from_secs(1);
         }
         std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(MAX_BACKOFF);
+    }
+}
+
+/// System mode: run the display in the desktop session on the screen, as its user. It starts when
+/// someone logs in, is relaunched whenever it exits and is stopped when they log out.
+pub fn supervise_sessions(display: Display, ui_port: u16, mut sessions: Sessions) {
+    tokio::spawn(async move {
+        loop {
+            let current = sessions.borrow_and_update().clone();
+            if let Some(session) = current {
+                tokio::select! {
+                    _ = run_in_session(&display, ui_port, &session) => {}
+                    _ = sessions.changed() => {}
+                }
+                // Dropping `run_in_session` killed the display, if it was running.
+                tracing::info!("session {} ended, stopping its client display", session.id);
+            } else if sessions.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+async fn run_in_session(display: &Display, ui_port: u16, session: &Session) {
+    tokio::time::sleep(START_DELAY).await;
+    let mut backoff = Duration::from_secs(1);
+    let program = display.program.display();
+    loop {
+        let started = Instant::now();
+        tracing::info!("starting the client display {program} for {}", session.user.name);
+        let spawned = session
+            .command(&display.program)
+            .and_then(|mut cmd| cmd.args(display.args(ui_port)).kill_on_drop(true).spawn());
+        match spawned {
+            Ok(mut child) => match child.wait().await {
+                Ok(status) => tracing::warn!("client display exited ({status}); restarting it"),
+                Err(e) => tracing::error!("waiting for the client display failed: {e}"),
+            },
+            Err(e) => tracing::error!("failed to start the client display {program}: {e}"),
+        }
+        if started.elapsed() >= HEALTHY_RUN {
+            backoff = Duration::from_secs(1);
+        }
+        tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(MAX_BACKOFF);
     }
 }

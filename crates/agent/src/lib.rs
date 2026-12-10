@@ -4,6 +4,7 @@
 pub mod config;
 pub mod display;
 pub mod exec;
+pub mod session;
 pub mod sound;
 pub mod state;
 
@@ -23,7 +24,7 @@ use tokio::task::AbortHandle;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::config::AgentConfig;
-use crate::exec::Ctx;
+use crate::exec::{Ctx, Runner};
 use crate::sound::SoundPlayer;
 use crate::state::{AgentState, Fire};
 
@@ -34,7 +35,7 @@ struct Agent {
     config_path: Option<PathBuf>,
     /// Bumped whenever the UI-visible state changes.
     changed: watch::Sender<u64>,
-    sound: SoundPlayer,
+    runner: Runner,
     /// The task executing each timer's latest fired run.
     tasks: Arc<Mutex<HashMap<TimerId, AbortHandle>>>,
     results: mpsc::UnboundedSender<ActionResult>,
@@ -63,7 +64,7 @@ impl Agent {
         let ctx = Ctx {
             timer_id: Some(fire.timer_id),
             run_id: Some(fire.run_id),
-            sound: self.sound.clone(),
+            runner: self.runner.clone(),
             results: self.results.clone(),
         };
         let outbox = self.outbox.clone();
@@ -81,13 +82,23 @@ impl Agent {
             tracing::info!(timer = %timer_id, "run ended by the server, stopping its actions");
             task.abort();
         }
-        self.sound.stop(timer_id);
+        self.runner.stop(timer_id);
     }
 }
 
-/// Run the agent until the process exits. `ui_listener` serves the local
-/// client display; `config_path` (if any) is where credentials are persisted.
+/// Run the agent in the user's desktop session until the process exits. `ui_listener` serves
+/// the local client display; `config_path` (if any) is where credentials are persisted.
 pub async fn run(config: AgentConfig, config_path: Option<PathBuf>, ui_listener: TcpListener) -> Result<()> {
+    run_with(config, config_path, ui_listener, Runner::User { sound: SoundPlayer::spawn() }).await
+}
+
+/// [`run`], with actions run by `runner`.
+pub async fn run_with(
+    config: AgentConfig,
+    config_path: Option<PathBuf>,
+    ui_listener: TcpListener,
+    runner: Runner,
+) -> Result<()> {
     let (changed, _) = watch::channel(0);
     let (results, mut results_rx) = mpsc::unbounded_channel();
     let (outbox, outbox_rx) = mpsc::unbounded_channel();
@@ -96,7 +107,7 @@ pub async fn run(config: AgentConfig, config_path: Option<PathBuf>, ui_listener:
         config: Arc::new(Mutex::new(config)),
         config_path,
         changed,
-        sound: SoundPlayer::spawn(),
+        runner,
         tasks: Arc::default(),
         results,
         outbox,
@@ -260,7 +271,8 @@ fn handle_server_msg(agent: &Agent, msg: ServerMsg) {
         }
         ServerMsg::TestRun { actions } => {
             tracing::info!("test run requested");
-            let ctx = Ctx { timer_id: None, run_id: None, sound: agent.sound.clone(), results: agent.results.clone() };
+            let ctx =
+                Ctx { timer_id: None, run_id: None, runner: agent.runner.clone(), results: agent.results.clone() };
             tokio::spawn(exec::execute(actions, ctx));
         }
         ServerMsg::Dismissed { timer_id, run_id } => {

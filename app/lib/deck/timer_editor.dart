@@ -384,6 +384,14 @@ class _TimerEditorState extends State<TimerEditor> {
                               _actions.add(TimerAction(kind: const CommandAction(''), mode: ActionMode.afterPrevious)),
                         ),
                       ),
+                      _AddButton(
+                        '+ Log in',
+                        () => setState(() => _actions.add(TimerAction(kind: const LoginAction()))),
+                      ),
+                      _AddButton(
+                        '+ Unlock',
+                        () => setState(() => _actions.add(TimerAction(kind: const UnlockAction()))),
+                      ),
                     ],
                   ),
                 ),
@@ -503,7 +511,12 @@ class _ActionStep extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isSound = action.kind is SoundAction;
+    final (icon, title) = switch (action.kind) {
+      SoundAction() => ('♪', 'Play sound'),
+      CommandAction() => (r'$', 'Run command'),
+      LoginAction() => ('⏻', 'Log in'),
+      UnlockAction() => ('⏻', 'Unlock sessions'),
+    };
     // The connector line is drawn behind the row rather than sized with
     // IntrinsicHeight, which misjudges the fields' height on narrow widths.
     return Stack(
@@ -538,11 +551,11 @@ class _ActionStep extends StatelessWidget {
                     children: [
                       Row(
                         children: [
-                          Text(isSound ? '♪' : r'$', style: const TextStyle(color: Palette.amber)),
+                          Text(icon, style: const TextStyle(color: Palette.amber)),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              isSound ? 'Play sound' : 'Run command',
+                              title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontWeight: FontWeight.w600),
@@ -598,6 +611,10 @@ class _ActionStep extends StatelessWidget {
                             onChanged: (v) => onChanged(action.copyWith(kind: CommandAction(v))),
                           ),
                         ),
+                        LoginAction() => const _BuiltInNote(
+                          'Logs in with the login set up on the client. Skipped if someone is already logged in.',
+                        ),
+                        UnlockAction() => const _BuiltInNote('Unlocks every locked session on the client.'),
                       },
                     ],
                   ),
@@ -609,6 +626,18 @@ class _ActionStep extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Explains a built-in action, which has nothing to configure.
+class _BuiltInNote extends StatelessWidget {
+  const _BuiltInNote(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(right: 8),
+    child: Text(text, style: const TextStyle(color: Palette.muted, fontSize: 13)),
+  );
 }
 
 class _SoundFields extends StatelessWidget {

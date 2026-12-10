@@ -112,6 +112,8 @@ sealed class ActionKind {
       durationSecs: j['duration_secs'] as int?,
     ),
     'command' => CommandAction(j['cmd'] as String),
+    'login' => const LoginAction(),
+    'unlock' => const UnlockAction(),
     final t => throw FormatException('unknown action $t'),
   };
 }
@@ -132,6 +134,21 @@ class CommandAction extends ActionKind {
   final String cmd;
   @override
   Map<String, dynamic> toJson() => {'type': 'command', 'cmd': cmd};
+}
+
+/// Logs a user in at the client's screen with the login command set up on the client itself.
+/// Needs the agent running as a system service; skipped if someone is already logged in.
+class LoginAction extends ActionKind {
+  const LoginAction();
+  @override
+  Map<String, dynamic> toJson() => {'type': 'login'};
+}
+
+/// Unlocks every locked session on the client.
+class UnlockAction extends ActionKind {
+  const UnlockAction();
+  @override
+  Map<String, dynamic> toJson() => {'type': 'unlock'};
 }
 
 /// Sounds every agent can play without a file path.

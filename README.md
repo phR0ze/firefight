@@ -22,7 +22,7 @@ never runs actions itself.
 ### Components
 
 | Component                        | Where it runs        | What it does                                                                      |
-|----------------------------------|----------------------|--------------------------------------------------------------
+|----------------------------------|----------------------|-----------------------------------------------------------------------------------|
 | `firefight-server` (Rust)        | one machine          | Stores timers and clients, drives timer state, pairs agents                       |
 | `firefight-agent` (Rust)         | every client machine | Mirrors its assigned timers, runs actions when they finish                        |
 | `app` (Flutter, `--mode=server`) | admin machine        | Control deck: create/edit/start timers, approve clients, drag-and-drop assignment |
@@ -116,13 +116,15 @@ For fleets set up by configuration management (a NixOS module lives in
 [nixos-config](https://github.com/phR0ze/nixos-config) under `modules/services/native/firefight`), every
 piece can start already connected and keyed:
 
-| Flag                                   | Effect                                                                         |
-|----------------------------------------|--------------------------------------------------------------------------------|
-| `firefight-server --admin-token-file`  | Use this admin token instead of generating one in the data directory           |
-| `firefight-server --enroll-key-file`   | Agents presenting this shared key are approved automatically                   |
-| `firefight-server --config`            | Declarative timers (below)                                                     |
-| `firefight-agent --enroll-key-file`    | Present the shared key, so no manual approval is needed                        |
-| `firefight --token-file=<path>`        | Control deck reads the admin token from a file instead of the command line     |
+| Flag                                  | Effect                                                                     |
+|---------------------------------------|----------------------------------------------------------------------------|
+| `firefight-server --admin-token-file` | Use this admin token instead of generating one in the data directory       |
+| `firefight-server --enroll-key-file`  | Agents presenting this shared key are approved automatically               |
+| `firefight-server --config`           | Declarative timers (below)                                                 |
+| `firefight-agent --enroll-key-file`   | Present the shared key, so no manual approval is needed                    |
+| `firefight-agent --system`            | Run as a system service that follows the desktop session (below)           |
+| `firefight-agent --login-command`     | With `--system`: the command the **Log in** action runs                    |
+| `firefight --token-file=<path>`       | Control deck reads the admin token from a file instead of the command line |
 
 The `--config` file declares timers by a stable `key` (the timer id is derived from it):
 
@@ -151,10 +153,30 @@ graphical session so sounds and session commands work. `loginctl lock-session` a
 distributions, `systemctl poweroff` are allowed for the active local user by polkit. Anything needing more
 privileges must be granted explicitly (polkit rule or sudoers entry). The agent never escalates by itself.
 
+#### System mode
+
+With `--system` the agent runs as a root system service from boot instead (example unit:
+[`contrib/systemd/firefight-agent-system.service`](contrib/systemd/firefight-agent-system.service)). The
+machine then appears in the control deck once, whether or not anyone is logged in. Credentials are kept in
+`$STATE_DIRECTORY/agent.toml` (default `/var/lib/firefight-agent/agent.toml`).
+
+* The agent asks logind which graphical session is on the screen (`seat0`). When someone logs in, it starts
+  the client display inside their session, as them; it stops the display when they log out.
+* Commands and sounds run as the logged-in user with their session's environment, so the display, D-Bus
+  and audio work as before. With nobody logged in they are skipped and reported as skipped.
+* Two built-in actions, **Log in** and **Unlock**, run as root. **Log in** runs the `--login-command` set on
+  the client (never sent by the server) and is skipped if someone is already logged in. **Unlock** runs
+  `loginctl unlock-sessions`.
+
+Agents older than 0.5 can't read timers that contain **Log in** or **Unlock** and ignore their whole
+assignment update, so upgrade every agent before adding those actions.
+
 ### Security model
 
 * The server can make approved clients run **arbitrary shell commands as the agent's user**. Only approve
   machines you recognise, and protect the admin token like a password.
+* In system mode commands run as the user logged in on the screen, not as root. The server can only make
+  the agent use root through the built-in **Log in** (whose command is set on the client) and **Unlock**.
 * New agents start as *pending* and receive nothing until approved. On approval the server issues a
   per-client token; only its SHA-256 hash is stored on the server. A client removed from the deck loses
   its token immediately.
