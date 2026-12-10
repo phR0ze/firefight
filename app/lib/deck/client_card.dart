@@ -34,10 +34,16 @@ extension ClientOpIcon on ClientOp {
   };
 }
 
-/// Size of the icons on a client card, and of the square slot each one sits in, so the
-/// card's two rows of buttons line up in columns.
-const _iconSize = 23.0;
-const _slot = 34.0;
+/// Sizes on the clients panel. `slot` is the square each card button sits in, so the card's two
+/// rows of buttons line up in columns. Touch screens get bigger text, more room and Material's
+/// 48dp minimum touch target.
+typedef _Metrics = ({double icon, double slot, double title, double text, double label, double padding, double gap});
+
+_Metrics _metrics(BuildContext context) => switch (Theme.of(context).platform) {
+  TargetPlatform.android ||
+  TargetPlatform.iOS => (icon: 26, slot: 48, title: 18, text: 15, label: 13, padding: 18, gap: 16),
+  _ => (icon: 23, slot: 34, title: 14, text: 12, label: 11, padding: 14, gap: 12),
+};
 
 class _CardButton extends StatelessWidget {
   const _CardButton({required this.icon, required this.tooltip, required this.color, required this.onPressed});
@@ -47,16 +53,19 @@ class _CardButton extends StatelessWidget {
   final VoidCallback? onPressed;
 
   @override
-  Widget build(BuildContext context) => IconButton(
-    tooltip: tooltip,
-    onPressed: onPressed,
-    icon: Icon(icon),
-    iconSize: _iconSize,
-    color: color,
-    padding: EdgeInsets.zero,
-    constraints: const BoxConstraints.tightFor(width: _slot, height: _slot),
-    style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-  );
+  Widget build(BuildContext context) {
+    final size = _metrics(context);
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      icon: Icon(icon),
+      iconSize: size.icon,
+      color: color,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints.tightFor(width: size.slot, height: size.slot),
+      style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+    );
+  }
 }
 
 /// Side panel listing clients: pending ones to approve, approved ones as drop targets.
@@ -70,6 +79,7 @@ class ClientsPanel extends StatelessWidget {
     final pending = store.clients.values.where((c) => c.status == ClientStatus.pending).toList();
     final approved = store.clients.values.where((c) => c.status == ClientStatus.approved).toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final m = _metrics(context);
     return ColoredBox(
       color: Palette.panel,
       child: ListView(
@@ -77,11 +87,11 @@ class ClientsPanel extends StatelessWidget {
         children: [
           const _SectionTitle('CLIENTS', hint: 'Drag a timer onto a client to assign it'),
           if (approved.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
                 'No clients yet. Start firefight-agent on a machine and approve it here.',
-                style: TextStyle(color: Palette.muted, fontSize: 13),
+                style: TextStyle(color: Palette.muted, fontSize: m.text + 1),
               ),
             ),
           for (final c in approved) ClientCard(client: c, store: store, api: api),
@@ -102,13 +112,19 @@ class _SectionTitle extends StatelessWidget {
   final String hint;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Tooltip(
-      message: hint,
-      child: Text(text, style: const TextStyle(color: Palette.muted, fontSize: 11, letterSpacing: 1)),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final m = _metrics(context);
+    return Padding(
+      padding: EdgeInsets.only(bottom: m.gap),
+      child: Tooltip(
+        message: hint,
+        child: Text(
+          text,
+          style: TextStyle(color: Palette.muted, fontSize: m.label, letterSpacing: 1),
+        ),
+      ),
+    );
+  }
 }
 
 class _OnlineDot extends StatelessWidget {
@@ -129,9 +145,10 @@ class _PendingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final m = _metrics(context);
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(14),
+      margin: EdgeInsets.only(bottom: m.gap),
+      padding: EdgeInsets.all(m.padding),
       decoration: BoxDecoration(
         color: Palette.card,
         borderRadius: BorderRadius.circular(12),
@@ -145,14 +162,17 @@ class _PendingCard extends StatelessWidget {
               _OnlineDot(client.online),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(client.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                child: Text(
+                  client.name,
+                  style: TextStyle(fontSize: m.title, fontWeight: FontWeight.w600),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 4),
           Text(
             '${client.hostname} · ${client.id.substring(0, 8)}',
-            style: const TextStyle(color: Palette.muted, fontSize: 12),
+            style: TextStyle(color: Palette.muted, fontSize: m.text),
           ),
           const SizedBox(height: 10),
           Row(
@@ -254,6 +274,7 @@ class ClientCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final screen = client.screen;
+    final m = _metrics(context);
     final running = BulkOp.pause.appliesToAny(client.assignedTimers, store.timers, (id) => store.runFor(client.id, id));
     return DragTarget<String>(
       onWillAcceptWithDetails: (d) => !client.assignedTimers.contains(d.data),
@@ -263,8 +284,8 @@ class ClientCard extends StatelessWidget {
         final hovering = candidates.isNotEmpty;
         return AnimatedContainer(
           duration: const Duration(milliseconds: 120),
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(14),
+          margin: EdgeInsets.only(bottom: m.gap),
+          padding: EdgeInsets.all(m.padding),
           decoration: BoxDecoration(
             color: hovering ? const Color(0xFF2A2412) : Palette.card,
             borderRadius: BorderRadius.circular(12),
@@ -281,7 +302,7 @@ class ClientCard extends StatelessWidget {
                     child: Text(
                       client.name,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                      style: TextStyle(fontSize: m.title, fontWeight: FontWeight.w600),
                     ),
                   ),
                   // Pause while any of the client's timers run, otherwise start.
@@ -290,10 +311,10 @@ class ClientCard extends StatelessWidget {
                   PopupMenuButton<String>(
                     tooltip: 'More',
                     padding: EdgeInsets.zero,
-                    iconSize: 20,
+                    iconSize: m.icon - 3,
                     style: IconButton.styleFrom(
-                      fixedSize: const Size.square(_slot),
-                      minimumSize: const Size.square(_slot),
+                      fixedSize: Size.square(m.slot),
+                      minimumSize: Size.square(m.slot),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     icon: const Icon(Icons.more_vert, color: Palette.muted),
@@ -317,7 +338,7 @@ class ClientCard extends StatelessWidget {
                       client.hostname,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Palette.muted, fontSize: 12),
+                      style: TextStyle(color: Palette.muted, fontSize: m.text),
                     ),
                   ),
                   _opButton(context, screen?.loggedIn ?? false ? ClientOp.logout : ClientOp.login),
@@ -329,7 +350,7 @@ class ClientCard extends StatelessWidget {
               if (client.assignedTimers.isEmpty)
                 Text(
                   hovering ? 'Drop to assign' : 'No timers assigned',
-                  style: const TextStyle(color: Palette.muted, fontSize: 12),
+                  style: TextStyle(color: Palette.muted, fontSize: m.text),
                 ),
               Wrap(
                 spacing: 6,
@@ -414,7 +435,8 @@ class _ChipLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final run = this.run;
-    if (run == null) return Text(name, style: const TextStyle(fontSize: 12));
+    final m = _metrics(context);
+    if (run == null) return Text(name, style: TextStyle(fontSize: m.text));
     final c = pillColors(run.state);
     return Tooltip(
       message: separate
@@ -423,7 +445,7 @@ class _ChipLabel extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(name, style: const TextStyle(fontSize: 12)),
+          Text(name, style: TextStyle(fontSize: m.text)),
           const SizedBox(width: 6),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
@@ -434,7 +456,7 @@ class _ChipLabel extends StatelessWidget {
                 (RunState.firing, _) => 'FIRING',
                 (RunState.idle, AtTime(:final time)) => formatHm(time),
                 _ => formatRemaining(run.remainingAt(serverNow())),
-              }, style: TextStyle(color: c.fg, fontSize: 11, fontFamily: monoFamily, fontWeight: FontWeight.w700)),
+              }, style: TextStyle(color: c.fg, fontSize: m.label, fontFamily: monoFamily, fontWeight: FontWeight.w700)),
             ),
           ),
         ],
@@ -526,6 +548,7 @@ class _LastResult extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = result.at.toLocal();
     final time = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    final m = _metrics(context);
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Tooltip(
@@ -534,7 +557,7 @@ class _LastResult extends StatelessWidget {
           children: [
             Icon(
               result.ok ? Icons.check_circle_outline : Icons.error_outline,
-              size: 14,
+              size: m.text + 2,
               color: result.ok ? Palette.green : Palette.red,
             ),
             const SizedBox(width: 6),
@@ -543,7 +566,7 @@ class _LastResult extends StatelessWidget {
                 result.fromClientOp ? '$time ${result.message}' : '$time ${timerName ?? 'test run'}: ${result.message}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Palette.muted, fontSize: 12),
+                style: TextStyle(color: Palette.muted, fontSize: m.text),
               ),
             ),
           ],
