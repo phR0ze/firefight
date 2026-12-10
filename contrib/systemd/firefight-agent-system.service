@@ -1,0 +1,31 @@
+# systemd system unit for the firefight agent in system mode (one per client machine).
+# Runs from boot as root, so the machine shows up in the control deck whether or not
+# anyone is logged in. It follows the desktop session on the screen: the client display,
+# commands and sounds run inside that session as its user, and are skipped while nobody
+# is logged in. Only the built-in `login` and `unlock` actions run as root.
+#
+# Install: copy to /etc/systemd/system/, adjust the paths, put the enrollment key in
+# /etc/firefight/enroll-key (mode 0600), then run
+#   systemctl enable --now firefight-agent-system
+# Credentials are kept in /var/lib/firefight-agent/agent.toml.
+#
+# --login-command is the command the `login` action runs, e.g. a script that has the
+# display manager log a user in. It is set here, never by the server.
+[Unit]
+Description=firefight agent (system mode)
+Wants=network-online.target
+After=network-online.target systemd-logind.service
+
+[Service]
+ExecStart=/usr/local/bin/firefight-agent --system \
+  --server <server-host>:7878 \
+  --enroll-key-file /etc/firefight/enroll-key \
+  --display /opt/firefight/firefight \
+  --login-command /usr/local/bin/firefight-login
+StateDirectory=firefight-agent
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

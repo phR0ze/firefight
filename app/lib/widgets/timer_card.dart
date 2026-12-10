@@ -131,6 +131,8 @@ class ActionLine extends StatelessWidget {
         '${sound.split('/').last}${durationSecs != null ? ' · ${durationSecs}s' : ''}',
       ),
       CommandAction(:final cmd) => (r'$', cmd),
+      LoginAction() => ('⏻', 'Log in'),
+      UnlockAction() => ('⏻', 'Unlock'),
     };
     return Padding(
       padding: const EdgeInsets.only(top: 6),

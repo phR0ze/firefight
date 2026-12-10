@@ -1,24 +1,64 @@
 //! Executes a timer's actions on this machine and reports the results.
 
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
 use firefight_core::model::{Action, ActionKind, ActionMode, ActionResult, RunId, TimerId};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinHandle};
 
+use crate::session::Sessions;
 use crate::sound::SoundPlayer;
 
 /// Commands still running after this long are killed.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MAX_MESSAGE: usize = 200;
+/// What the `play-sound` helper prints once its sound is playing.
+pub const SOUND_STARTED: &str = "playing";
+
+/// Where and as whom actions run.
+#[derive(Clone)]
+pub enum Runner {
+    /// The agent runs inside the user's desktop session, so everything runs as the agent itself.
+    User { sound: SoundPlayer },
+    /// The agent is a system service. Commands and sounds run as the user logged in on the screen
+    /// (skipped if nobody is); `Login` and `Unlock` run as the agent itself.
+    System {
+        sessions: Sessions,
+        /// Set on this machine, never by the server.
+        login_command: Option<Arc<str>>,
+    },
+}
+
+impl Runner {
+    /// Silence the sounds started for `timer_id`. In system mode they play in a helper process,
+    /// which dies with its aborted action.
+    pub fn stop(&self, timer_id: TimerId) {
+        if let Runner::User { sound } = self {
+            sound.stop(timer_id);
+        }
+    }
+
+    /// A command for `program` in the user's desktop session, or why it can't run now.
+    fn in_session(&self, program: impl AsRef<std::ffi::OsStr>) -> Result<Command, String> {
+        match self {
+            Runner::User { .. } => Ok(Command::new(program)),
+            Runner::System { sessions, .. } => {
+                let session = sessions.borrow().clone().ok_or("skipped: nobody is logged in")?;
+                session.command(program).map_err(|e| e.to_string())
+            }
+        }
+    }
+}
 
 pub struct Ctx {
     pub timer_id: Option<TimerId>,
     pub run_id: Option<RunId>,
-    pub sound: SoundPlayer,
+    pub runner: Runner,
     pub results: mpsc::UnboundedSender<ActionResult>,
 }
 
@@ -74,18 +114,71 @@ async fn run_action(action: Action, ctx: &Ctx) {
     match &action.kind {
         ActionKind::Command { cmd } => {
             tracing::info!("running command: {cmd}");
-            match run_command(cmd).await {
+            let mut sh = match ctx.runner.in_session("sh") {
+                Ok(sh) => sh,
+                Err(e) => return report(false, None, e),
+            };
+            sh.arg("-c").arg(cmd);
+            match run_command(sh).await {
                 Ok((code, msg)) => report(code == Some(0), code, msg),
                 Err(e) => report(false, None, e),
             }
         }
-        ActionKind::Sound { sound, volume, duration_secs } => {
-            let duration = duration_secs.map(|s| Duration::from_secs(s.into()));
-            match ctx.sound.play(ctx.timer_id, sound.clone(), *volume, duration).await {
-                Ok(done) => {
-                    report(true, None, format!("playing {sound}"));
-                    let _ = done.await;
+        ActionKind::Sound { sound, volume, duration_secs } => match &ctx.runner {
+            Runner::User { sound: player } => {
+                let duration = duration_secs.map(|s| Duration::from_secs(s.into()));
+                match player.play(ctx.timer_id, sound.clone(), *volume, duration).await {
+                    Ok(done) => {
+                        report(true, None, format!("playing {sound}"));
+                        let _ = done.await;
+                    }
+                    Err(e) => report(false, None, e),
                 }
+            }
+            Runner::System { .. } => {
+                // Played by a helper in the user's session, where their audio server is reachable.
+                let exe = match std::env::current_exe() {
+                    Ok(exe) => exe,
+                    Err(e) => return report(false, None, format!("can't find the agent binary: {e}")),
+                };
+                let mut helper = match ctx.runner.in_session(&exe) {
+                    Ok(c) => c,
+                    Err(e) => return report(false, None, e),
+                };
+                helper.arg("play-sound").arg(sound).arg(volume.to_string());
+                if let Some(secs) = duration_secs {
+                    helper.arg(secs.to_string());
+                }
+                match play_helper(helper, || report(true, None, format!("playing {sound}"))).await {
+                    Ok(()) => {}
+                    Err((code, msg)) => report(false, code, msg),
+                }
+            }
+        },
+        ActionKind::Login => match &ctx.runner {
+            Runner::User { .. } => report(false, None, "logging in needs the agent to run as a system service".into()),
+            Runner::System { sessions, login_command } => {
+                if let Some(s) = sessions.borrow().clone() {
+                    return report(true, None, format!("{} is already logged in", s.user.name));
+                }
+                let Some(login) = login_command else {
+                    return report(false, None, "no login command is set on this machine".into());
+                };
+                tracing::info!("logging in with: {login}");
+                let mut sh = Command::new("sh");
+                sh.arg("-c").arg(&**login);
+                match run_command(sh).await {
+                    Ok((code, msg)) => report(code == Some(0), code, msg),
+                    Err(e) => report(false, None, e),
+                }
+            }
+        },
+        ActionKind::Unlock => {
+            tracing::info!("unlocking all sessions");
+            let mut cmd = Command::new("loginctl");
+            cmd.arg("unlock-sessions");
+            match run_command(cmd).await {
+                Ok((code, msg)) => report(code == Some(0), code, msg),
                 Err(e) => report(false, None, e),
             }
         }
@@ -105,10 +198,8 @@ impl Drop for KillGroup {
     }
 }
 
-async fn run_command(cmd: &str) -> Result<(Option<i32>, String), String> {
-    let child = Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
+async fn run_command(mut cmd: Command) -> Result<(Option<i32>, String), String> {
+    let child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -124,15 +215,45 @@ async fn run_command(cmd: &str) -> Result<(Option<i32>, String), String> {
     // Exited normally: leave anything it backgrounded running, as before.
     group.0 = None;
     let code = out.status.code();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let msg = match stderr.lines().rev().find(|l| !l.trim().is_empty()) {
+    Ok((code, last_line(&out.stderr, code)))
+}
+
+/// Run the `play-sound` helper: `started` is called once it reports its sound playing, and this
+/// returns when the sound ends. Fails with the helper's exit code and error if it never started.
+async fn play_helper(mut cmd: Command, started: impl FnOnce()) -> Result<(), (Option<i32>, String)> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| (None, format!("failed to start: {e}")))?;
+    let mut group = KillGroup(child.id());
+    let stdout = child.stdout.take().expect("piped");
+    let playing = matches!(BufReader::new(stdout).lines().next_line().await, Ok(Some(l)) if l == SOUND_STARTED);
+    if playing {
+        started();
+    }
+    let out = child.wait_with_output().await.map_err(|e| (None, e.to_string()))?;
+    group.0 = None;
+    if playing {
+        return Ok(());
+    }
+    let code = out.status.code();
+    Err((code, last_line(&out.stderr, code)))
+}
+
+/// The last non-empty line of stderr, or how the process ended.
+fn last_line(stderr: &[u8], code: Option<i32>) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    match stderr.lines().rev().find(|l| !l.trim().is_empty()) {
         Some(line) => line.trim().to_string(),
         None => match code {
             Some(c) => format!("exit {c}"),
             None => "killed by signal".into(),
         },
-    };
-    Ok((code, msg))
+    }
 }
 
 fn truncate(mut s: String) -> String {
@@ -158,7 +279,8 @@ mod tests {
 
     async fn run(actions: Vec<Action>) -> Vec<ActionResult> {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let ctx = Ctx { timer_id: None, run_id: None, sound: SoundPlayer::spawn(), results: tx };
+        let ctx =
+            Ctx { timer_id: None, run_id: None, runner: Runner::User { sound: SoundPlayer::spawn() }, results: tx };
         execute(actions, ctx).await;
         let mut out = vec![];
         while let Ok(r) = rx.try_recv() {

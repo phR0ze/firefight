@@ -69,6 +69,24 @@ void main() {
     expect(def.actions[1].mode, ActionMode.afterPrevious);
   });
 
+  testWidgets('adds the built-in log in and unlock actions', (tester) async {
+    final result = await open(tester);
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, 'Morning');
+    await tester.tap(find.text('+ Log in'));
+    await tester.pump();
+    await tester.tap(find.text('+ Unlock'));
+    await tester.pump();
+    expect(find.text('Unlock sessions'), findsOneWidget);
+    await tester.tap(find.text('Save timer'));
+    await tester.pumpAndSettle();
+
+    final def = (await result())!;
+    expect(def.actions.map((a) => a.kind.runtimeType), [LoginAction, UnlockAction]);
+  });
+
   testWidgets('sound duration chips pick a play time or play once', (tester) async {
     final result = await open(tester);
     await tester.tap(find.text('open'));

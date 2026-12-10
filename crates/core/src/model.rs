@@ -99,6 +99,11 @@ pub enum ActionKind {
     },
     /// Run a shell command via `sh -c` on the client.
     Command { cmd: String },
+    /// Log a user in at the client's screen with the login command configured on the client
+    /// itself (system-mode agents only). Skipped if someone is already logged in.
+    Login,
+    /// Unlock every locked session on the client (`loginctl unlock-sessions`).
+    Unlock,
 }
 
 /// How an action is sequenced relative to the one before it.
@@ -195,6 +200,12 @@ mod tests {
             r#"{"id":"00000000-0000-0000-0000-000000000000","name":"t","kind":{"type":"countdown","duration_secs":5}}"#;
         let def = serde_json::from_str::<TimerDef>(json).unwrap();
         assert!(def.focus_on_fire);
+    }
+
+    #[test]
+    fn built_in_actions_are_bare_tags() {
+        assert_eq!(serde_json::to_string(&ActionKind::Login).unwrap(), r#"{"type":"login"}"#);
+        assert_eq!(serde_json::from_str::<ActionKind>(r#"{"type":"unlock"}"#).unwrap(), ActionKind::Unlock);
     }
 
     #[test]
