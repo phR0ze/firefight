@@ -72,6 +72,12 @@ class AdminApi {
   /// Apply [op] to every timer assigned to any approved client.
   Future<void> bulkAll(BulkOp op) => _send('POST', '/clients/${op.name}');
 
+  /// Ask a client's machine to log in, log out, lock, unlock or shut down.
+  Future<void> clientOp(String id, ClientOp op) => _send('POST', '/clients/$id/${op.name}');
+
+  /// [clientOp] on every online client it applies to.
+  Future<void> clientOpAll(ClientOp op) => _send('POST', '/clients/${op.name}');
+
   Future<void> testRun(String clientId, List<TimerAction> actions) => _send(
     'POST',
     '/clients/$clientId/test',

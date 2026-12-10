@@ -298,6 +298,47 @@ class TimerRun {
 
 enum ClientStatus { pending, approved }
 
+/// The session on a client's screen, as its agent reports it.
+class ScreenState {
+  const ScreenState({required this.loggedIn, required this.locked, required this.canLogin});
+
+  /// Whether anyone is logged in on the screen.
+  final bool loggedIn;
+  final bool locked;
+
+  /// Whether the agent can log a user in (system-mode agents with a login command).
+  final bool canLogin;
+
+  factory ScreenState.fromJson(Map<String, dynamic> j) =>
+      ScreenState(loggedIn: j['logged_in'] as bool, locked: j['locked'] as bool, canLogin: j['can_login'] as bool);
+}
+
+/// Something the control deck asks a client's machine to do. Mirrors the server's rules so
+/// buttons can be disabled when nothing would change.
+enum ClientOp {
+  login('Log in'),
+  logout('Log out'),
+  lock('Lock'),
+  unlock('Unlock'),
+  shutdown('Shut down');
+
+  const ClientOp(this.label);
+  final String label;
+
+  /// Whether this would do anything on an online client whose screen is in [screen]. Agents
+  /// that don't report their screen are too old to take any.
+  bool appliesTo(ScreenState? screen) {
+    if (screen == null) return false;
+    return switch (this) {
+      ClientOp.login => !screen.loggedIn && screen.canLogin,
+      ClientOp.logout => screen.loggedIn,
+      ClientOp.lock => screen.loggedIn && !screen.locked,
+      ClientOp.unlock => screen.loggedIn && screen.locked,
+      ClientOp.shutdown => true,
+    };
+  }
+}
+
 class ActionResult {
   const ActionResult({
     required this.timerId,
@@ -313,6 +354,9 @@ class ActionResult {
   final int? exitCode;
   final String message;
   final DateTime at;
+
+  /// Reported for a [ClientOp] rather than a timer's action or a test run.
+  bool get fromClientOp => timerId == null && actionId == '00000000-0000-0000-0000-000000000000';
 
   factory ActionResult.fromJson(Map<String, dynamic> j) => ActionResult(
     timerId: j['timer_id'] as String?,
@@ -333,6 +377,7 @@ class ClientView {
     required this.online,
     required this.assignedTimers,
     this.lastResult,
+    this.screen,
   });
   final String id;
   final String name;
@@ -342,6 +387,9 @@ class ClientView {
   final List<String> assignedTimers;
   final ActionResult? lastResult;
 
+  /// Null while offline, or when the agent is too old to report it.
+  final ScreenState? screen;
+
   factory ClientView.fromJson(Map<String, dynamic> j) => ClientView(
     id: j['id'] as String,
     name: j['name'] as String,
@@ -350,7 +398,11 @@ class ClientView {
     online: j['online'] as bool,
     assignedTimers: [for (final t in j['assigned_timers'] as List) t as String],
     lastResult: j['last_result'] == null ? null : ActionResult.fromJson(j['last_result'] as Map<String, dynamic>),
+    screen: j['screen'] == null ? null : ScreenState.fromJson(j['screen'] as Map<String, dynamic>),
   );
+
+  /// Whether [op] can be sent to this client now.
+  bool canDo(ClientOp op) => status == ClientStatus.approved && online && op.appliesTo(screen);
 }
 
 /// `mm:ss`, or `h:mm:ss` from one hour up.

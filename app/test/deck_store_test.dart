@@ -86,9 +86,66 @@ void main() {
     );
     IconButton button(String tooltip) =>
         tester.widget<IconButton>(find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton)).first);
-    expect(button("Start this client's timers").onPressed, isNull);
+    expect(find.byTooltip("Start this client's timers"), findsNothing, reason: 'play turned into pause');
     expect(button("Pause this client's timers").onPressed, isNotNull);
     expect(button("Reset this client's timers").onPressed, isNotNull);
+  });
+
+  testWidgets("a client's card toggles log in/out and lock/unlock with its screen", (tester) async {
+    final store = DeckStore(server: 'unused:1', token: 't');
+    addTearDown(store.dispose);
+    Map<String, dynamic> client({Map<String, dynamic>? screen, bool online = true}) => {
+      'id': 'a',
+      'name': 'A',
+      'hostname': 'host',
+      'status': 'approved',
+      'online': online,
+      'last_seen': null,
+      'assigned_timers': <dynamic>[],
+      'last_result': null,
+      'screen': screen,
+    };
+    store.onEvent({
+      'type': 'snapshot',
+      'timers': <dynamic>[],
+      'runs': <dynamic>[],
+      'client_runs': <dynamic>[],
+      'clients': [
+        client(screen: {'logged_in': false, 'locked': false, 'can_login': true}),
+      ],
+    });
+    // Rebuilt by hand: the store only notifies listeners for events from its socket.
+    Future<void> show() => tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: ClientsPanel(
+            store: store,
+            api: AdminApi(server: 'unused:1', token: 't'),
+          ),
+        ),
+      ),
+    );
+    await show();
+    IconButton button(String tooltip) =>
+        tester.widget<IconButton>(find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton)).first);
+    expect(button("Start this client's timers").onPressed, isNull, reason: 'no timers');
+    expect(button('Log in').onPressed, isNotNull);
+    expect(button('Lock the screen').onPressed, isNull, reason: 'nobody to lock');
+    expect(button('Shut down').onPressed, isNotNull);
+
+    void update(Map<String, dynamic> c) => store.onEvent({'type': 'client_updated', 'client': c});
+    update(client(screen: {'logged_in': true, 'locked': true, 'can_login': true}));
+    await show();
+    expect(find.byTooltip('Log in'), findsNothing);
+    expect(button('Log out').onPressed, isNotNull);
+    expect(button('Unlock the screen').onPressed, isNotNull);
+
+    update(client(online: false));
+    await show();
+    expect(button('Log in').onPressed, isNull);
+    expect(button('Lock the screen').onPressed, isNull);
+    expect(button('Shut down').onPressed, isNull);
   });
 
   testWidgets("a timer chip opens a panel to adjust the client's run", (tester) async {

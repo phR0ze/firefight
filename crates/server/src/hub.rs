@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Local, Utc};
 use firefight_core::model::{
-    Action, ActionResult, ClientId, ClientStatus, ClientView, Repeat, RunId, TimerDef, TimerId, TimerKind,
+    Action, ActionResult, ClientId, ClientOp, ClientStatus, ClientView, Repeat, RunId, ScreenState, TimerDef, TimerId,
+    TimerKind,
 };
 use firefight_core::protocol::{AdminEvent, ClientRun, ServerMsg};
 use firefight_core::run::{RunState, TimerRun};
@@ -32,6 +33,8 @@ pub struct Hub {
     /// client are controlled from its card. Resetting from the deck drops them.
     detached: HashMap<(TimerId, ClientId), TimerRun>,
     agents: HashMap<ClientId, Conn>,
+    /// The session on each connected agent's screen, for agents that report it.
+    screens: HashMap<ClientId, ScreenState>,
     last_results: HashMap<ClientId, ActionResult>,
     /// Clients that finished all actions of a run, keyed by timer and the client whose copy it
     /// is (`None` for the shared run).
@@ -114,6 +117,7 @@ impl Hub {
             runs: HashMap::new(),
             detached: HashMap::new(),
             agents: HashMap::new(),
+            screens: HashMap::new(),
             last_results: HashMap::new(),
             completed: HashMap::new(),
             enroll_key: None,
@@ -167,6 +171,7 @@ impl Hub {
             last_seen: c.last_seen,
             assigned_timers: c.assigned_timers.clone(),
             last_result: self.last_results.get(&c.id).cloned(),
+            screen: self.screens.get(&c.id).cloned(),
         }
     }
 
@@ -622,6 +627,40 @@ impl Hub {
         Ok(done)
     }
 
+    /// Ask a client's machine to log in, log out, lock, unlock or shut down.
+    pub fn client_op(&self, id: ClientId, op: ClientOp) -> Result<()> {
+        let c = self.store.client(id).ok_or_else(|| anyhow!("no such client"))?;
+        if c.status != ClientStatus::Approved || !self.agents.contains_key(&id) {
+            bail!("client is not online and approved");
+        }
+        let screen = self.screens.get(&id).ok_or_else(|| anyhow!("the client's agent is too old for this"))?;
+        if !op.applies(screen) {
+            bail!("can't {}: {}", verb(op), why_not(op));
+        }
+        self.send_agent(id, ServerMsg::ClientOp { op });
+        Ok(())
+    }
+
+    /// [`Hub::client_op`] on every online approved client it applies to; returns those clients.
+    pub fn client_op_all(&self, op: ClientOp) -> Result<Vec<ClientId>> {
+        let ids: Vec<_> = self
+            .store
+            .data
+            .clients
+            .iter()
+            .filter(|c| c.status == ClientStatus::Approved && self.agents.contains_key(&c.id))
+            .filter(|c| self.screens.get(&c.id).is_some_and(|s| op.applies(s)))
+            .map(|c| c.id)
+            .collect();
+        if ids.is_empty() {
+            bail!("no online clients to {}", verb(op));
+        }
+        for &id in &ids {
+            self.send_agent(id, ServerMsg::ClientOp { op });
+        }
+        Ok(ids)
+    }
+
     pub fn test_run(&self, id: ClientId, actions: Vec<Action>) -> Result<()> {
         let c = self.store.client(id).ok_or_else(|| anyhow!("no such client"))?;
         if c.status != ClientStatus::Approved || !self.agents.contains_key(&id) {
@@ -735,10 +774,18 @@ impl Hub {
     pub fn agent_disconnected(&mut self, id: ClientId, conn_id: Uuid, now: DateTime<Utc>) {
         if self.agents.get(&id).is_some_and(|c| c.conn_id == conn_id) {
             self.agents.remove(&id);
+            self.screens.remove(&id);
             if let Some(c) = self.store.client_mut(id) {
                 c.last_seen = Some(now);
                 self.save();
             }
+            self.emit_client(id);
+        }
+    }
+
+    pub fn agent_screen(&mut self, id: ClientId, screen: ScreenState) {
+        if self.screens.get(&id) != Some(&screen) {
+            self.screens.insert(id, screen);
             self.emit_client(id);
         }
     }
@@ -766,6 +813,27 @@ impl Hub {
 
     pub fn is_approved(&self, id: ClientId) -> bool {
         self.store.client(id).is_some_and(|c| c.status == ClientStatus::Approved)
+    }
+}
+
+fn verb(op: ClientOp) -> &'static str {
+    match op {
+        ClientOp::Login => "log in",
+        ClientOp::Logout => "log out",
+        ClientOp::Lock => "lock",
+        ClientOp::Unlock => "unlock",
+        ClientOp::Shutdown => "shut down",
+    }
+}
+
+/// Why `op` doesn't apply to a client's screen.
+fn why_not(op: ClientOp) -> &'static str {
+    match op {
+        ClientOp::Login => "someone is logged in, or the agent has no login command",
+        ClientOp::Logout => "nobody is logged in",
+        ClientOp::Lock => "nobody is logged in, or the screen is locked already",
+        ClientOp::Unlock => "the screen isn't locked",
+        ClientOp::Shutdown => "it always applies",
     }
 }
 
@@ -1002,6 +1070,35 @@ mod tests {
         assert_eq!(hub.runs[&other.id].state, RunState::Idle, "unassigned timer untouched");
 
         assert!(hub.bulk_client(a, Bulk::Start, later).is_err(), "nothing left to start");
+    }
+
+    #[test]
+    fn client_ops_go_to_online_clients_they_apply_to() {
+        let mut hub = hub();
+        let (_, [(a, mut rx_a), (b, mut rx_b)]) = two_clients_one_timer(&mut hub, countdown(60));
+        let sent = |rx: &mut mpsc::UnboundedReceiver<ServerMsg>| {
+            drain(rx).into_iter().filter(|m| matches!(m, ServerMsg::ClientOp { .. })).collect::<Vec<_>>()
+        };
+        assert!(hub.client_op(a, ClientOp::Shutdown).is_err(), "agent hasn't reported its screen");
+
+        let screen = |logged_in, locked| ScreenState { logged_in, locked, can_login: true };
+        hub.agent_screen(a, screen(true, false));
+        hub.agent_screen(b, screen(false, false));
+        assert_eq!(hub.clients().iter().find(|c| c.id == a).unwrap().screen, Some(screen(true, false)));
+
+        hub.client_op(a, ClientOp::Lock).unwrap();
+        assert_eq!(sent(&mut rx_a), [ServerMsg::ClientOp { op: ClientOp::Lock }]);
+        assert!(hub.client_op(b, ClientOp::Lock).is_err(), "nobody to lock on b");
+        assert!(hub.client_op(a, ClientOp::Login).is_err(), "someone is logged in on a");
+
+        assert_eq!(hub.client_op_all(ClientOp::Login).unwrap(), [b]);
+        assert_eq!(sent(&mut rx_b), [ServerMsg::ClientOp { op: ClientOp::Login }]);
+        assert!(hub.client_op_all(ClientOp::Unlock).is_err(), "no locked screens");
+        assert_eq!(hub.client_op_all(ClientOp::Shutdown).unwrap().len(), 2);
+
+        let conn = hub.agents[&a].conn_id;
+        hub.agent_disconnected(a, conn, Utc::now());
+        assert_eq!(hub.clients().iter().find(|c| c.id == a).unwrap().screen, None, "forgotten when offline");
     }
 
     /// Two approved clients sharing one countdown, each with an inspectable receiver.

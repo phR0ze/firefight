@@ -145,6 +145,9 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                     onNew: store.connected ? () => _edit() : null,
                     onBulk: (op) =>
                         store.connected && _anyApplies(store, op) ? () => guard(context, () => api.bulkAll(op)) : null,
+                    onClientOp: (op) => store.connected && store.clients.values.any((c) => c.canDo(op))
+                        ? () => guard(context, () => api.clientOpAll(op))
+                        : null,
                     onSettings: widget.onSettings,
                   ),
                   const Divider(height: 1),
@@ -233,6 +236,7 @@ class _Header extends StatelessWidget {
     required this.error,
     required this.onNew,
     required this.onBulk,
+    required this.onClientOp,
     required this.onSettings,
   });
 
@@ -244,7 +248,20 @@ class _Header extends StatelessWidget {
 
   /// Handler for a bulk button, or null to disable it.
   final VoidCallback? Function(BulkOp) onBulk;
+
+  /// Handler for a client operation on every client, or null to disable it.
+  final VoidCallback? Function(ClientOp) onClientOp;
   final VoidCallback onSettings;
+
+  /// Client operations in menu order, grouped by the dividers between them.
+  static const _clientOpGroups = [
+    [ClientOp.login, ClientOp.logout],
+    [ClientOp.lock, ClientOp.unlock],
+    [ClientOp.shutdown],
+  ];
+
+  static Widget _opIcon(ClientOp op, {required bool enabled}) =>
+      Icon(op.icon, color: op == ClientOp.shutdown && enabled ? Palette.red : null);
 
   @override
   Widget build(BuildContext context) {
@@ -274,11 +291,24 @@ class _Header extends StatelessWidget {
               icon: const Icon(Icons.more_vert),
               onSelected: (action) => action(),
               itemBuilder: (_) => [
+                _MenuHeading('TIMERS'),
                 for (final op in BulkOp.values)
                   PopupMenuItem(
                     value: onBulk(op),
                     enabled: onBulk(op) != null,
                     child: ListTile(leading: Icon(op.icon), title: Text('${op.label} all'), dense: true),
+                  ),
+                const PopupMenuDivider(),
+                _MenuHeading('CLIENTS'),
+                for (final op in ClientOp.values)
+                  PopupMenuItem(
+                    value: onClientOp(op),
+                    enabled: onClientOp(op) != null,
+                    child: ListTile(
+                      leading: _opIcon(op, enabled: onClientOp(op) != null),
+                      title: Text('${op.label} all'),
+                      dense: true,
+                    ),
                   ),
                 const PopupMenuDivider(),
                 PopupMenuItem(
@@ -311,12 +341,47 @@ class _Header extends StatelessWidget {
               ),
               const SizedBox(width: 8),
             ],
+            MenuAnchor(
+              builder: (context, menu, _) => Tooltip(
+                message: 'Log in, lock or shut down every client at once',
+                child: OutlinedButton.icon(
+                  onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+                  icon: const Icon(Icons.devices_outlined, size: 20),
+                  label: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [Text('Clients'), Icon(Icons.arrow_drop_down, size: 20)],
+                  ),
+                ),
+              ),
+              menuChildren: [
+                for (final (i, group) in _clientOpGroups.indexed) ...[
+                  if (i > 0) const Divider(),
+                  for (final op in group)
+                    MenuItemButton(
+                      leadingIcon: _opIcon(op, enabled: onClientOp(op) != null),
+                      onPressed: onClientOp(op),
+                      child: Text('${op.label} all'),
+                    ),
+                ],
+              ],
+            ),
+            const SizedBox(width: 8),
             FilledButton(onPressed: onNew, child: const Text('+ New timer')),
           ],
         ],
       ),
     );
   }
+}
+
+/// A small section title in a popup menu.
+class _MenuHeading extends PopupMenuItem<VoidCallback> {
+  _MenuHeading(String text)
+    : super(
+        enabled: false,
+        height: 28,
+        child: Text(text, style: const TextStyle(color: Palette.muted, fontSize: 11, letterSpacing: 1)),
+      );
 }
 
 class _TimerGrid extends StatelessWidget {

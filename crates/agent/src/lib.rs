@@ -89,7 +89,8 @@ impl Agent {
 /// Run the agent in the user's desktop session until the process exits. `ui_listener` serves
 /// the local client display; `config_path` (if any) is where credentials are persisted.
 pub async fn run(config: AgentConfig, config_path: Option<PathBuf>, ui_listener: TcpListener) -> Result<()> {
-    run_with(config, config_path, ui_listener, Runner::User { sound: SoundPlayer::spawn() }).await
+    let runner = Runner::User { sound: SoundPlayer::spawn(), sessions: session::watch() };
+    run_with(config, config_path, ui_listener, runner).await
 }
 
 /// [`run`], with actions run by `runner`.
@@ -189,6 +190,13 @@ async fn session(agent: &Agent, outbox: &mut mpsc::UnboundedReceiver<AgentMsg>) 
     ws.send(Message::text(serde_json::to_string(&hello)?)).await?;
     tracing::info!("connected to {url}");
 
+    // Report the session on the screen now and whenever it changes.
+    let mut sessions = agent.runner.sessions().clone();
+    sessions.mark_unchanged();
+    let mut watching = true;
+    let screen = AgentMsg::Screen { screen: agent.runner.screen() };
+    ws.send(Message::text(serde_json::to_string(&screen)?)).await?;
+
     loop {
         tokio::select! {
             incoming = ws.next() => {
@@ -213,6 +221,15 @@ async fn session(agent: &Agent, outbox: &mut mpsc::UnboundedReceiver<AgentMsg>) 
             out = outbox.recv() => {
                 let Some(msg) = out else { return Ok(SessionEnd::Closed) };
                 ws.send(Message::text(serde_json::to_string(&msg)?)).await?;
+            }
+            changed = sessions.changed(), if watching => {
+                if changed.is_err() {
+                    watching = false;
+                    continue;
+                }
+                sessions.mark_unchanged();
+                let screen = AgentMsg::Screen { screen: agent.runner.screen() };
+                ws.send(Message::text(serde_json::to_string(&screen)?)).await?;
             }
         }
     }
@@ -280,6 +297,9 @@ fn handle_server_msg(agent: &Agent, msg: ServerMsg) {
             if ours {
                 agent.stop_run(timer_id);
             }
+        }
+        ServerMsg::ClientOp { op } => {
+            tokio::spawn(exec::client_op(op, agent.runner.clone(), agent.results.clone()));
         }
         ServerMsg::Rejected { .. } => {}
     }

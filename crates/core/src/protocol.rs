@@ -3,7 +3,9 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Action, ActionResult, ClientId, ClientStatus, ClientView, RunId, TimerDef, TimerId};
+use crate::model::{
+    Action, ActionResult, ClientId, ClientOp, ClientStatus, ClientView, RunId, ScreenState, TimerDef, TimerId,
+};
 use crate::run::TimerRun;
 
 /// Agent -> server.
@@ -28,6 +30,11 @@ pub enum AgentMsg {
     RunComplete {
         timer_id: TimerId,
         run_id: RunId,
+    },
+    /// The session on the screen, sent after `Hello` and whenever it changes. Agents that send it
+    /// accept `ServerMsg::ClientOp`.
+    Screen {
+        screen: ScreenState,
     },
 }
 
@@ -65,6 +72,11 @@ pub enum ServerMsg {
     Dismissed {
         timer_id: TimerId,
         run_id: RunId,
+    },
+    /// Log in, log out, lock, unlock or shut down the machine. The outcome comes back as an
+    /// `ActionResult` with no timer and a nil action id.
+    ClientOp {
+        op: ClientOp,
     },
 }
 

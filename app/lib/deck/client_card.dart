@@ -16,6 +16,49 @@ extension BulkOpIcon on BulkOp {
   };
 }
 
+extension ClientOpIcon on ClientOp {
+  IconData get icon => switch (this) {
+    ClientOp.login => Icons.login_rounded,
+    ClientOp.logout => Icons.logout_rounded,
+    ClientOp.lock => Icons.lock_rounded,
+    ClientOp.unlock => Icons.lock_open_rounded,
+    ClientOp.shutdown => Icons.power_settings_new_rounded,
+  };
+
+  /// Colour of this operation's button on a client card.
+  Color get color => switch (this) {
+    ClientOp.login => Palette.blue,
+    ClientOp.lock => Palette.amber,
+    ClientOp.shutdown => Palette.red,
+    ClientOp.logout || ClientOp.unlock => Palette.text,
+  };
+}
+
+/// Size of the icons on a client card, and of the square slot each one sits in, so the
+/// card's two rows of buttons line up in columns.
+const _iconSize = 23.0;
+const _slot = 34.0;
+
+class _CardButton extends StatelessWidget {
+  const _CardButton({required this.icon, required this.tooltip, required this.color, required this.onPressed});
+  final IconData icon;
+  final String tooltip;
+  final Color color;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: tooltip,
+    onPressed: onPressed,
+    icon: Icon(icon),
+    iconSize: _iconSize,
+    color: color,
+    padding: EdgeInsets.zero,
+    constraints: const BoxConstraints.tightFor(width: _slot, height: _slot),
+    style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+  );
+}
+
 /// Side panel listing clients: pending ones to approve, approved ones as drop targets.
 class ClientsPanel extends StatelessWidget {
   const ClientsPanel({super.key, required this.store, required this.api});
@@ -187,8 +230,31 @@ class ClientCard extends StatelessWidget {
     if (ok == true && context.mounted) await guard(context, () => api.removeClient(client.id));
   }
 
+  Widget _timerButton(BuildContext context, BulkOp op) => _CardButton(
+    icon: op.icon,
+    tooltip: "${op.label} this client's timers",
+    color: op == BulkOp.start ? Palette.amber : Palette.text,
+    onPressed: op.appliesToAny(client.assignedTimers, store.timers, (id) => store.runFor(client.id, id))
+        ? () => guard(context, () => api.bulkClient(client.id, op))
+        : null,
+  );
+
+  Widget _opButton(BuildContext context, ClientOp op) {
+    return _CardButton(
+      icon: op.icon,
+      tooltip: switch (op) {
+        ClientOp.lock || ClientOp.unlock => '${op.label} the screen',
+        _ => op.label,
+      },
+      color: op.color,
+      onPressed: client.canDo(op) ? () => guard(context, () => api.clientOp(client.id, op)) : null,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final screen = client.screen;
+    final running = BulkOp.pause.appliesToAny(client.assignedTimers, store.timers, (id) => store.runFor(client.id, id));
     return DragTarget<String>(
       onWillAcceptWithDetails: (d) => !client.assignedTimers.contains(d.data),
       onAcceptWithDetails: (d) =>
@@ -218,22 +284,19 @@ class ClientCard extends StatelessWidget {
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),
-                  for (final op in BulkOp.values)
-                    IconButton(
-                      tooltip: "${op.label} this client's timers",
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 20,
-                      color: op == BulkOp.start ? Palette.amber : Palette.text,
-                      onPressed:
-                          op.appliesToAny(client.assignedTimers, store.timers, (id) => store.runFor(client.id, id))
-                          ? () => guard(context, () => api.bulkClient(client.id, op))
-                          : null,
-                      icon: Icon(op.icon),
-                    ),
+                  // Pause while any of the client's timers run, otherwise start.
+                  _timerButton(context, running ? BulkOp.pause : BulkOp.start),
+                  _timerButton(context, BulkOp.reset),
                   PopupMenuButton<String>(
                     tooltip: 'More',
                     padding: EdgeInsets.zero,
-                    icon: const Icon(Icons.more_vert, size: 18, color: Palette.muted),
+                    iconSize: 20,
+                    style: IconButton.styleFrom(
+                      fixedSize: const Size.square(_slot),
+                      minimumSize: const Size.square(_slot),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.more_vert, color: Palette.muted),
                     onSelected: (v) => switch (v) {
                       'assign' => _assign(context),
                       'rename' => _rename(context),
@@ -247,8 +310,22 @@ class ClientCard extends StatelessWidget {
                   ),
                 ],
               ),
-              Text(client.hostname, style: const TextStyle(color: Palette.muted, fontSize: 12)),
-              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      client.hostname,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Palette.muted, fontSize: 12),
+                    ),
+                  ),
+                  _opButton(context, screen?.loggedIn ?? false ? ClientOp.logout : ClientOp.login),
+                  _opButton(context, screen?.locked ?? false ? ClientOp.unlock : ClientOp.lock),
+                  _opButton(context, ClientOp.shutdown),
+                ],
+              ),
+              const SizedBox(height: 8),
               if (client.assignedTimers.isEmpty)
                 Text(
                   hovering ? 'Drop to assign' : 'No timers assigned',
@@ -463,7 +540,7 @@ class _LastResult extends StatelessWidget {
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                '$time ${timerName ?? 'test run'}: ${result.message}',
+                result.fromClientOp ? '$time ${result.message}' : '$time ${timerName ?? 'test run'}: ${result.message}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: Palette.muted, fontSize: 12),

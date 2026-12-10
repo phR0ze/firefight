@@ -81,7 +81,7 @@ pub fn supervise_sessions(display: Display, ui_port: u16, mut sessions: Sessions
             if let Some(session) = current {
                 tokio::select! {
                     _ = run_in_session(&display, ui_port, &session) => {}
-                    _ = sessions.changed() => {}
+                    _ = session_ends(&mut sessions, &session.id) => {}
                 }
                 // Dropping `run_in_session` killed the display, if it was running.
                 tracing::info!("session {} ended, stopping its client display", session.id);
@@ -90,6 +90,18 @@ pub fn supervise_sessions(display: Display, ui_port: u16, mut sessions: Sessions
             }
         }
     });
+}
+
+/// Wait until the session on the screen is no longer `id` (locking it doesn't count).
+async fn session_ends(sessions: &mut Sessions, id: &str) {
+    loop {
+        if sessions.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+        if sessions.borrow().as_ref().is_none_or(|s| s.id != id) {
+            return;
+        }
+    }
 }
 
 async fn run_in_session(display: &Display, ui_port: u16, session: &Session) {

@@ -110,6 +110,42 @@ void main() {
     expect(BulkOp.reset.appliesTo(scheduled, run(RunState.running)), isTrue);
   });
 
+  test('ClientOp matches the server rules', () {
+    ScreenState screen({bool loggedIn = false, bool locked = false, bool canLogin = true}) =>
+        ScreenState(loggedIn: loggedIn, locked: locked, canLogin: canLogin);
+    List<ClientOp> applies(ScreenState? s) => [
+      for (final op in ClientOp.values)
+        if (op.appliesTo(s)) op,
+    ];
+
+    expect(applies(null), isEmpty, reason: 'agent too old to report its screen');
+    expect(applies(screen()), [ClientOp.login, ClientOp.shutdown]);
+    expect(applies(screen(canLogin: false)), [ClientOp.shutdown]);
+    expect(applies(screen(loggedIn: true)), [ClientOp.logout, ClientOp.lock, ClientOp.shutdown]);
+    expect(applies(screen(loggedIn: true, locked: true)), [ClientOp.logout, ClientOp.unlock, ClientOp.shutdown]);
+
+    final view = ClientView.fromJson({
+      'id': 'a',
+      'name': 'A',
+      'hostname': 'h',
+      'status': 'approved',
+      'online': true,
+      'assigned_timers': <dynamic>[],
+      'last_result': {
+        'timer_id': null,
+        'action_id': '00000000-0000-0000-0000-000000000000',
+        'ok': true,
+        'exit_code': 0,
+        'message': 'locked the screen',
+        'at': '2026-01-01T00:00:00Z',
+      },
+      'screen': {'logged_in': true, 'locked': false, 'can_login': true},
+    });
+    expect(view.canDo(ClientOp.lock), isTrue);
+    expect(view.canDo(ClientOp.login), isFalse);
+    expect(view.lastResult!.fromClientOp, isTrue);
+  });
+
   test('parseTimeLeft takes minutes, clock times and units', () {
     expect(parseTimeLeft('12'), const Duration(minutes: 12));
     expect(parseTimeLeft(' 12:30 '), const Duration(minutes: 12, seconds: 30));

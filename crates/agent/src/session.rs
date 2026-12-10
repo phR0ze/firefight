@@ -23,6 +23,8 @@ pub struct Session {
     /// logind's session id.
     pub id: String,
     pub user: User,
+    /// Whether the desktop's screen locker reports the session locked (logind's `LockedHint`).
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +41,8 @@ pub struct User {
 pub type Sessions = watch::Receiver<Option<Arc<Session>>>;
 type Env = Vec<(OsString, OsString)>;
 
-/// Poll logind in the background and publish the session on the screen whenever it changes.
+/// Poll logind in the background and publish the session on the screen whenever it, or whether it
+/// is locked, changes.
 pub fn watch() -> Sessions {
     let (tx, rx) = watch::channel::<Option<Arc<Session>>>(None);
     tokio::spawn(async move {
@@ -56,10 +59,15 @@ pub fn watch() -> Sessions {
                 Err(_) => continue,
             };
             tx.send_if_modified(|cur| {
-                if cur.as_ref().map(|s| &s.id) == next.as_ref().map(|s| &s.id) {
+                let key = |s: Option<&Session>| s.map(|s| (s.id.clone(), s.locked));
+                let (was, now) = (key(cur.as_deref()), key(next.as_ref()));
+                if was == now {
                     return false;
                 }
                 match &next {
+                    Some(s) if was.is_some_and(|(id, _)| id == s.id) => {
+                        tracing::info!(session = %s.id, "screen {}", if s.locked { "locked" } else { "unlocked" })
+                    }
                     Some(s) => tracing::info!(session = %s.id, user = %s.user.name, "desktop session on the screen"),
                     None => tracing::info!("nobody is logged in on the screen"),
                 }
@@ -92,9 +100,22 @@ fn screen_session(tracked: Option<&str>) -> anyhow::Result<Option<Session>> {
 
 /// The session `id` if it's an open graphical session of a regular user.
 fn graphical_session(id: &str) -> anyhow::Result<Option<Session>> {
-    let Ok(out) =
-        loginctl(&["show-session", id, "-p", "User", "-p", "Class", "-p", "Type", "-p", "State", "-p", "Remote"])
-    else {
+    let Ok(out) = loginctl(&[
+        "show-session",
+        id,
+        "-p",
+        "User",
+        "-p",
+        "Class",
+        "-p",
+        "Type",
+        "-p",
+        "State",
+        "-p",
+        "Remote",
+        "-p",
+        "LockedHint",
+    ]) else {
         // Gone already.
         return Ok(None);
     };
@@ -105,7 +126,7 @@ fn graphical_session(id: &str) -> anyhow::Result<Option<Session>> {
         return Ok(None);
     }
     let uid: u32 = get("User").parse().map_err(|_| anyhow::anyhow!("session {id} has no user"))?;
-    Ok(Some(Session { id: id.to_string(), user: User::lookup(uid)? }))
+    Ok(Some(Session { id: id.to_string(), user: User::lookup(uid)?, locked: get("LockedHint") == "yes" }))
 }
 
 fn loginctl(args: &[&str]) -> anyhow::Result<String> {

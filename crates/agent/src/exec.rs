@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use firefight_core::model::{Action, ActionKind, ActionMode, ActionResult, RunId, TimerId};
+use firefight_core::model::{Action, ActionKind, ActionMode, ActionResult, ClientOp, RunId, ScreenState, TimerId};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinHandle};
+use uuid::Uuid;
 
 use crate::session::Sessions;
 use crate::sound::SoundPlayer;
@@ -24,7 +25,8 @@ pub const SOUND_STARTED: &str = "playing";
 #[derive(Clone)]
 pub enum Runner {
     /// The agent runs inside the user's desktop session, so everything runs as the agent itself.
-    User { sound: SoundPlayer },
+    /// `sessions` is only used to report the screen and to log out, lock and unlock it.
+    User { sound: SoundPlayer, sessions: Sessions },
     /// The agent is a system service. Commands and sounds run as the user logged in on the screen
     /// (skipped if nobody is); `Login` and `Unlock` run as the agent itself.
     System {
@@ -35,10 +37,26 @@ pub enum Runner {
 }
 
 impl Runner {
+    pub fn sessions(&self) -> &Sessions {
+        match self {
+            Runner::User { sessions, .. } | Runner::System { sessions, .. } => sessions,
+        }
+    }
+
+    /// The session on the screen, as reported to the control deck.
+    pub fn screen(&self) -> ScreenState {
+        let session = self.sessions().borrow().clone();
+        ScreenState {
+            logged_in: session.is_some(),
+            locked: session.is_some_and(|s| s.locked),
+            can_login: matches!(self, Runner::System { login_command: Some(_), .. }),
+        }
+    }
+
     /// Silence the sounds started for `timer_id`. In system mode they play in a helper process,
     /// which dies with its aborted action.
     pub fn stop(&self, timer_id: TimerId) {
-        if let Runner::User { sound } = self {
+        if let Runner::User { sound, .. } = self {
             sound.stop(timer_id);
         }
     }
@@ -125,7 +143,7 @@ async fn run_action(action: Action, ctx: &Ctx) {
             }
         }
         ActionKind::Sound { sound, volume, duration_secs } => match &ctx.runner {
-            Runner::User { sound: player } => {
+            Runner::User { sound: player, .. } => {
                 let duration = duration_secs.map(|s| Duration::from_secs(s.into()));
                 match player.play(ctx.timer_id, sound.clone(), *volume, duration).await {
                     Ok(done) => {
@@ -155,24 +173,10 @@ async fn run_action(action: Action, ctx: &Ctx) {
                 }
             }
         },
-        ActionKind::Login => match &ctx.runner {
-            Runner::User { .. } => report(false, None, "logging in needs the agent to run as a system service".into()),
-            Runner::System { sessions, login_command } => {
-                if let Some(s) = sessions.borrow().clone() {
-                    return report(true, None, format!("{} is already logged in", s.user.name));
-                }
-                let Some(login) = login_command else {
-                    return report(false, None, "no login command is set on this machine".into());
-                };
-                tracing::info!("logging in with: {login}");
-                let mut sh = Command::new("sh");
-                sh.arg("-c").arg(&**login);
-                match run_command(sh).await {
-                    Ok((code, msg)) => report(code == Some(0), code, msg),
-                    Err(e) => report(false, None, e),
-                }
-            }
-        },
+        ActionKind::Login => {
+            let (ok, code, msg) = login(&ctx.runner).await;
+            report(ok, code, msg)
+        }
         ActionKind::Unlock => {
             tracing::info!("unlocking all sessions");
             let mut cmd = Command::new("loginctl");
@@ -182,6 +186,80 @@ async fn run_action(action: Action, ctx: &Ctx) {
                 Err(e) => report(false, None, e),
             }
         }
+    }
+}
+
+/// How an action or client operation went: whether it worked, the exit code, and a message.
+type Outcome = (bool, Option<i32>, String);
+
+fn outcome(ran: Result<(Option<i32>, String), String>) -> Outcome {
+    match ran {
+        Ok((code, msg)) => (code == Some(0), code, msg),
+        Err(e) => (false, None, e),
+    }
+}
+
+async fn login(runner: &Runner) -> Outcome {
+    let Runner::System { sessions, login_command } = runner else {
+        return (false, None, "logging in needs the agent to run as a system service".into());
+    };
+    if let Some(s) = sessions.borrow().clone() {
+        return (true, None, format!("{} is already logged in", s.user.name));
+    }
+    let Some(login) = login_command else {
+        return (false, None, "no login command is set on this machine".into());
+    };
+    tracing::info!("logging in with: {login}");
+    let mut sh = Command::new("sh");
+    sh.arg("-c").arg(&**login);
+    outcome(run_command(sh).await)
+}
+
+/// Carry out a client operation from the control deck. How it went is reported as an action
+/// result with no timer and a nil action id, with a message that says what was done.
+pub async fn client_op(op: ClientOp, runner: Runner, results: mpsc::UnboundedSender<ActionResult>) {
+    tracing::info!("{} requested from the control deck", op.name());
+    let session = runner.sessions().borrow().clone();
+    let (ok, exit_code, message) = match (op, session) {
+        (ClientOp::Login, _) => match login(&runner).await {
+            // Ran the login command, rather than finding someone already logged in.
+            (true, Some(code), _) => (true, Some(code), "logged in".into()),
+            other => other,
+        },
+        (ClientOp::Shutdown, _) => {
+            let mut cmd = Command::new("systemctl");
+            cmd.arg("poweroff");
+            done(outcome(run_command(cmd).await), "shutting down")
+        }
+        (ClientOp::Logout | ClientOp::Lock | ClientOp::Unlock, None) => (false, None, "nobody is logged in".into()),
+        (ClientOp::Logout | ClientOp::Lock | ClientOp::Unlock, Some(s)) => {
+            let (verb, did) = match op {
+                ClientOp::Logout => ("terminate-session", "logged out"),
+                ClientOp::Lock => ("lock-session", "locked the screen"),
+                _ => ("unlock-session", "unlocked the screen"),
+            };
+            let mut cmd = Command::new("loginctl");
+            cmd.arg(verb).arg(&s.id);
+            done(outcome(run_command(cmd).await), did)
+        }
+    };
+    let message = if ok { message } else { format!("{} failed: {message}", op.name()) };
+    let _ = results.send(ActionResult {
+        timer_id: None,
+        run_id: None,
+        action_id: Uuid::nil(),
+        ok,
+        exit_code,
+        message: truncate(message),
+        at: Utc::now(),
+    });
+}
+
+/// `outcome` with its message replaced by `did` when it worked.
+fn done(outcome: Outcome, did: &str) -> Outcome {
+    match outcome {
+        (true, code, _) => (true, code, did.into()),
+        failed => failed,
     }
 }
 
@@ -277,10 +355,14 @@ mod tests {
         Action { id: Uuid::new_v4(), kind: ActionKind::Command { cmd: c.into() }, mode }
     }
 
+    fn user_runner() -> Runner {
+        let (_, sessions) = tokio::sync::watch::channel(None);
+        Runner::User { sound: SoundPlayer::spawn(), sessions }
+    }
+
     async fn run(actions: Vec<Action>) -> Vec<ActionResult> {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let ctx =
-            Ctx { timer_id: None, run_id: None, runner: Runner::User { sound: SoundPlayer::spawn() }, results: tx };
+        let ctx = Ctx { timer_id: None, run_id: None, runner: user_runner(), results: tx };
         execute(actions, ctx).await;
         let mut out = vec![];
         while let Ok(r) = rx.try_recv() {

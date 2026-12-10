@@ -11,7 +11,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
-use firefight_core::model::{Action, ClientId, ClientView, TimerDef, TimerId, TimerKind, default_focus_on_fire};
+use firefight_core::model::{
+    Action, ClientId, ClientOp, ClientView, TimerDef, TimerId, TimerKind, default_focus_on_fire,
+};
 use firefight_core::protocol::{AgentMsg, ServerMsg};
 use firefight_core::run::TimerRun;
 use serde::{Deserialize, Serialize};
@@ -43,11 +45,16 @@ pub fn router(state: AppState) -> Router {
         .route("/clients/start", post(|s| bulk_all(s, Bulk::Start)))
         .route("/clients/pause", post(|s| bulk_all(s, Bulk::Pause)))
         .route("/clients/reset", post(|s| bulk_all(s, Bulk::Reset)))
+        .route("/clients/login", post(|s| client_op_all(s, ClientOp::Login)))
+        .route("/clients/logout", post(|s| client_op_all(s, ClientOp::Logout)))
+        .route("/clients/lock", post(|s| client_op_all(s, ClientOp::Lock)))
+        .route("/clients/unlock", post(|s| client_op_all(s, ClientOp::Unlock)))
+        .route("/clients/shutdown", post(|s| client_op_all(s, ClientOp::Shutdown)))
         .route("/clients/{id}", axum::routing::patch(rename_client).delete(delete_client))
         .route("/clients/{id}/approve", post(approve_client))
         .route("/clients/{id}/assignments", put(set_assignments))
         .route("/clients/{id}/test", post(test_run))
-        .route("/clients/{id}/{op}", post(bulk_client))
+        .route("/clients/{id}/{op}", post(client_action))
         .route("/clients/{id}/timers/{timer_id}/{op}", post(control_client_timer))
         .route("/ws", get(admin_ws))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
@@ -229,10 +236,23 @@ fn parse_bulk(op: &str) -> Result<Bulk, ApiError> {
     }
 }
 
-/// Start, pause or reset every timer assigned to a client, for that client only.
-async fn bulk_client(State(s): State<AppState>, Path((id, op)): Path<(ClientId, String)>) -> ApiResult<Vec<TimerRun>> {
+/// Start, pause or reset every timer assigned to a client, for that client only; or log in, log
+/// out, lock, unlock or shut down the client's machine.
+async fn client_action(
+    State(s): State<AppState>,
+    Path((id, op)): Path<(ClientId, String)>,
+) -> Result<Response, ApiError> {
+    if let Some(op) = ClientOp::parse(&op) {
+        s.hub().client_op(id, op)?;
+        return Ok(StatusCode::ACCEPTED.into_response());
+    }
     let op = parse_bulk(&op)?;
-    Ok(Json(s.hub().bulk_client(id, op, Utc::now())?))
+    Ok(Json(s.hub().bulk_client(id, op, Utc::now())?).into_response())
+}
+
+/// Log in, log out, lock, unlock or shut down every online client it applies to.
+async fn client_op_all(State(s): State<AppState>, op: ClientOp) -> ApiResult<Vec<ClientId>> {
+    Ok(Json(s.hub().client_op_all(op)?))
 }
 
 /// Start, pause, reset or dismiss one of a client's timers, or change its time left, for that
@@ -372,12 +392,17 @@ async fn agent_session(s: AppState, mut socket: WebSocket) {
 
 fn handle_agent_msg(s: &AppState, id: ClientId, msg: AgentMsg) {
     let mut hub = s.hub();
+    // Kept while pending too: the agent reports its screen once per connection, and approval
+    // doesn't reconnect it.
+    if let AgentMsg::Screen { screen } = msg {
+        return hub.agent_screen(id, screen);
+    }
     if !hub.is_approved(id) {
         return;
     }
     match msg {
         AgentMsg::ActionResult { result } => hub.agent_result(id, result),
         AgentMsg::RunComplete { timer_id, run_id } => hub.agent_run_complete(id, timer_id, run_id, Utc::now()),
-        AgentMsg::Hello { .. } => {}
+        AgentMsg::Screen { .. } | AgentMsg::Hello { .. } => {}
     }
 }

@@ -85,6 +85,27 @@ impl Drop for Env {
     }
 }
 
+/// Only checks the report: client operations would act on the machine running the test.
+#[tokio::test]
+async fn agent_reports_its_screen() {
+    let env = Env::start().await;
+    let client = env
+        .wait_for("client with a screen", async || {
+            let clients: Vec<ClientView> = env.get("/clients").await;
+            clients.into_iter().find(|c| c.online && c.screen.is_some())
+        })
+        .await;
+    assert!(!client.screen.unwrap().can_login, "user-mode agents can't log in");
+    let res = env
+        .http
+        .post(format!("{}/clients/{}/reboot", env.base, client.id))
+        .bearer_auth(&env.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn paired_agent_runs_command_when_timer_finishes() {
     let env = Env::start().await;

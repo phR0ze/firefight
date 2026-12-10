@@ -135,6 +135,61 @@ pub struct ClientView {
     pub last_seen: Option<chrono::DateTime<chrono::Utc>>,
     pub assigned_timers: Vec<TimerId>,
     pub last_result: Option<ActionResult>,
+    /// The session on the client's screen, as last reported by its agent. `None` while offline or
+    /// when the agent is too old to report it (and so to take [`ClientOp`]s).
+    #[serde(default)]
+    pub screen: Option<ScreenState>,
+}
+
+/// What an agent reports about the desktop session on its machine's screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenState {
+    /// Whether anyone is logged in on the screen.
+    pub logged_in: bool,
+    /// Whether that session is locked, as the desktop's screen locker reports it to logind.
+    pub locked: bool,
+    /// Whether the agent can log a user in (system-mode agents with a login command).
+    pub can_login: bool,
+}
+
+/// Something the control deck asks a client's machine to do, outside of any timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientOp {
+    Login,
+    Logout,
+    Lock,
+    Unlock,
+    Shutdown,
+}
+
+impl ClientOp {
+    pub const ALL: [ClientOp; 5] = [Self::Login, Self::Logout, Self::Lock, Self::Unlock, Self::Shutdown];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|op| op.name() == s)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Logout => "logout",
+            Self::Lock => "lock",
+            Self::Unlock => "unlock",
+            Self::Shutdown => "shutdown",
+        }
+    }
+
+    /// Whether this would do anything on a client whose screen is in `screen`.
+    pub fn applies(self, screen: &ScreenState) -> bool {
+        match self {
+            Self::Login => !screen.logged_in && screen.can_login,
+            Self::Logout => screen.logged_in,
+            Self::Lock => screen.logged_in && !screen.locked,
+            Self::Unlock => screen.logged_in && screen.locked,
+            Self::Shutdown => true,
+        }
+    }
 }
 
 /// Outcome of a single action executed on a client.
@@ -206,6 +261,19 @@ mod tests {
     fn built_in_actions_are_bare_tags() {
         assert_eq!(serde_json::to_string(&ActionKind::Login).unwrap(), r#"{"type":"login"}"#);
         assert_eq!(serde_json::from_str::<ActionKind>(r#"{"type":"unlock"}"#).unwrap(), ActionKind::Unlock);
+    }
+
+    #[test]
+    fn client_ops_follow_the_screen() {
+        let screen = |logged_in, locked, can_login| ScreenState { logged_in, locked, can_login };
+        let applies = |s: &ScreenState| ClientOp::ALL.into_iter().filter(|op| op.applies(s)).collect::<Vec<_>>();
+        use ClientOp::*;
+        assert_eq!(applies(&screen(false, false, true)), [Login, Shutdown]);
+        assert_eq!(applies(&screen(false, false, false)), [Shutdown], "agent can't log in");
+        assert_eq!(applies(&screen(true, false, true)), [Logout, Lock, Shutdown]);
+        assert_eq!(applies(&screen(true, true, true)), [Logout, Unlock, Shutdown]);
+        assert!(ClientOp::ALL.into_iter().all(|op| ClientOp::parse(op.name()) == Some(op)));
+        assert_eq!(serde_json::to_string(&Shutdown).unwrap(), r#""shutdown""#);
     }
 
     #[test]
