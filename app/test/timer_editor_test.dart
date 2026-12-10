@@ -1,7 +1,7 @@
 import 'package:firefight/deck/timer_editor.dart';
 import 'package:firefight/models.dart';
 import 'package:firefight/theme.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

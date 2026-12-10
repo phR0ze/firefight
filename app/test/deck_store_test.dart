@@ -3,7 +3,7 @@ import 'package:firefight/api/stores.dart';
 import 'package:firefight/deck/client_card.dart';
 import 'package:firefight/models.dart';
 import 'package:firefight/theme.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Map<String, dynamic> run(String timerId, String state, {String runId = 'r', int remainingMs = 60000}) => {
