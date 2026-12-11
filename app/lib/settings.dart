@@ -60,12 +60,17 @@ class AppSettings {
   Future<void> save() async {
     final f = await _file();
     await f.parent.create(recursive: true);
-    await f.writeAsString(
+    // The file may hold the admin token, so it is made 0600 while still empty and then renamed into
+    // place; it is never readable by others. Android's app directory is already private.
+    final tmp = File('${f.path}.tmp');
+    await tmp.writeAsString('');
+    if (!Platform.isAndroid) await Process.run('chmod', ['600', tmp.path]);
+    await tmp.writeAsString(
       const JsonEncoder.withIndent('  ')
           .convert({'mode': mode?.name, 'server': server, 'admin_token': adminToken, 'agent_port': agentPort}),
+      flush: true,
     );
-    // The file may hold the admin token. Android's app directory is already private.
-    if (!Platform.isAndroid) await Process.run('chmod', ['600', f.path]);
+    await tmp.rename(f.path);
   }
 
   /// Apply `--mode=`, `--server=`, `--token=`, `--token-file=` and `--agent-port=` overrides.

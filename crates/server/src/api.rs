@@ -84,25 +84,15 @@ impl From<anyhow::Error> for ApiError {
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
 
-#[derive(Deserialize)]
-struct TokenQuery {
-    token: Option<String>,
-}
-
-/// Accepts `Authorization: Bearer <token>` or `?token=<token>`.
-async fn require_admin(
-    State(state): State<AppState>,
-    Query(q): Query<TokenQuery>,
-    req: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
+/// Accepts only `Authorization: Bearer <token>`, so the token never lands in URLs or proxy logs.
+async fn require_admin(State(state): State<AppState>, req: Request, next: Next) -> Result<Response, ApiError> {
     let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::to_owned);
-    match bearer.or(q.token) {
+    match bearer {
         Some(t) if token_matches_plain(&t, &state.admin_token) => Ok(next.run(req).await),
         _ => Err(ApiError(StatusCode::UNAUTHORIZED, "invalid admin token".into())),
     }

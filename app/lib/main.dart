@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'api/server_url.dart';
 import 'client/host_page.dart';
 import 'client/tray.dart';
 import 'deck/deck_page.dart';
@@ -9,7 +10,7 @@ import 'settings.dart';
 import 'theme.dart';
 import 'widgets/logo.dart';
 
-/// Arguments: `--mode=server|client`, `--server=<host:port>`, `--token=<admin token>`,
+/// Arguments: `--mode=server|client`, `--server=<host:port or https:// URL>`, `--token=<admin token>`,
 /// `--token-file=<path>`, `--agent-port=<port>`. Values given here are remembered for the next
 /// launch. The Linux client display is run by firefight-agent and cannot be quit: it lives in
 /// the system tray (`--start-hidden` starts it there), or with `--no-tray` closing the window
@@ -114,6 +115,10 @@ class _SetupPageState extends State<SetupPage> {
       setState(() => error = 'Server address and admin token are required.');
       return;
     }
+    if (mode == AppMode.server && ServerUrl.tryParse(server.text) == null) {
+      setState(() => error = 'Enter the server as host:port or an https:// URL.');
+      return;
+    }
     if (mode == AppMode.client && (p == null || p <= 0 || p > 65535)) {
       setState(() => error = 'Enter a valid agent port.');
       return;
@@ -171,7 +176,10 @@ class _SetupPageState extends State<SetupPage> {
                     controller: server,
                     keyboardType: TextInputType.url,
                     autocorrect: false,
-                    decoration: const InputDecoration(labelText: 'Server (host:port)', hintText: 'server-host:7878'),
+                    decoration: const InputDecoration(
+                      labelText: 'Server (host:port or https:// URL)',
+                      hintText: 'https://firefight.example.com',
+                    ),
                   ),
                   const SizedBox(height: 14),
                   TextField(

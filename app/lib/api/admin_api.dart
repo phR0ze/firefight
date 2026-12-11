@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../models.dart';
+import 'server_url.dart';
 
 class ApiException implements Exception {
   ApiException(this.status, this.message);
@@ -20,8 +21,7 @@ class AdminApi {
   final String token;
   final http.Client _http;
 
-  Uri _uri(String path, [Map<String, String>? query]) =>
-      Uri.parse('http://$server/api/admin$path').replace(queryParameters: query);
+  Uri _uri(String path, [Map<String, String>? query]) => ServerUrl.parse(server).http('/api/admin$path', query);
 
   Map<String, String> get _headers => {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'};
 

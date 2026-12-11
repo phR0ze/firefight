@@ -11,7 +11,7 @@ use firefight_agent::sound::SoundPlayer;
 use firefight_core::DEFAULT_AGENT_UI_PORT;
 use tokio::net::TcpListener;
 
-const USAGE: &str = "usage: firefight-agent [--server <host:port>] [--name <name>] [--ui-port <port>] \
+const USAGE: &str = "usage: firefight-agent [--server <host:port|https://host>] [--name <name>] [--ui-port <port>] \
 [--config <path>] [--enroll-key-file <path>] [--display <firefight app> [--display-arg <arg>]...] \
 [--system [--login-command <cmd>]]";
 

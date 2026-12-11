@@ -109,6 +109,9 @@ async fn paired_agent_runs_command_when_task_finishes() {
     // Admin auth is enforced.
     let res = env.http.get(format!("{}/tasks", env.base)).send().await.unwrap();
     assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED);
+    // Only as a header: a token in the URL would end up in proxy logs.
+    let res = env.http.get(format!("{}/tasks?token={}", env.base, env.token)).send().await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     // The agent shows up as pending, then gets approved.
     let host = env

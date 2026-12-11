@@ -14,6 +14,7 @@ never runs actions itself.
   - [Android control deck](#android-control-deck)
   - [Pre-configured deployment](#pre-configured-deployment)
   - [Running as services](#running-as-services)
+  - [TLS behind a reverse proxy](#tls-behind-a-reverse-proxy)
   - [Security model](#security-model)
 - [Development](#development)
 
@@ -105,10 +106,10 @@ just build android                         # build/firefight-release.apk, signed
 just install android                       # build it and install it on a USB-connected phone
 ```
 
-On first launch enter the server's LAN address (`<server-host>:7878`) and the admin token from the
-server's data directory. On a phone, tasks and hosts are on separate tabs: assign tasks with
+On first launch enter the server's address (`https://<server-name>` behind a TLS proxy, or
+`<server-host>:7878` on a trusted LAN) and the admin token from the server's data directory. On a phone, tasks and hosts are on separate tabs: assign tasks with
 **Assign tasks…** in a host's ⋮ menu (or long-press and drag a task card where both are visible).
-Like the Linux deck, it uses plain HTTP, so use it only on a trusted LAN.
+Android only trusts certificates from public CAs, so give the proxy one (e.g. Let's Encrypt).
 
 ### Pre-configured deployment
 
@@ -171,6 +172,23 @@ machine then appears in the control deck once, whether or not anyone is logged i
 Agents older than 0.5 can't read tasks that contain **Log in** or **Unlock** and ignore their whole
 assignment update, so upgrade every agent before adding those actions.
 
+### TLS behind a reverse proxy
+
+The server speaks plain HTTP/WebSocket. To encrypt traffic, run it behind a reverse proxy that
+terminates TLS and forwards to it on loopback:
+
+1. Bind the server to loopback: `firefight-server --bind 127.0.0.1:7878`.
+2. Proxy `https://<server-name>` to `127.0.0.1:7878`, passing WebSocket upgrades through (the deck
+   uses `/api/admin/ws`, agents `/api/agent/ws`). Only the server needs the proxy: agents and decks
+   only make outbound connections.
+3. Point the agents (`--server https://<server-name>`) and decks (`--server=https://<server-name>`)
+   at it. Requests and WebSockets then use `https://` and `wss://`.
+
+Recommended proxy TLS settings: TLS 1.3 only, key exchange restricted to the post-quantum hybrid
+`X25519MLKEM768` (agents and the Linux deck both offer it), and a P-384 or ML-DSA certificate. Agents
+trust the system's CA store (or the bundle in `SSL_CERT_FILE`). The deck warns **Not encrypted** when
+it talks plain HTTP to another machine.
+
 ### Security model
 
 * The server can make approved hosts run **arbitrary shell commands as the agent's user**. Only approve
@@ -183,8 +201,11 @@ assignment update, so upgrade every agent before adding those actions.
 * With `--enroll-key-file`, anyone holding the enrollment key can add an approved host, so treat it
   like the admin token. Removing a host in the deck still revokes it; it can only come back by
   enrolling again with the key.
-* The admin API requires the admin token (`Authorization: Bearer`).
-* v1 traffic is plain HTTP/WebSocket (no TLS) and is intended for a trusted LAN only.
+* The admin API requires the admin token as an `Authorization: Bearer` header, never in the URL, so
+  it stays out of proxy logs.
+* The server itself speaks plain HTTP/WebSocket. Without a TLS proxy in front of it (see above), the
+  admin token, host tokens and task commands cross the network in clear text: use that only on a
+  trusted LAN.
 * The agent's display socket only listens on `127.0.0.1`.
 
 ## Development

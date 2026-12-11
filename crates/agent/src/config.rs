@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConfig {
-    /// Server address as `host:port` or a full `ws://` URL.
+    /// Server address: `host:port` for plain HTTP, or a URL (`https://host` behind a TLS proxy).
     pub server: String,
     /// Display name shown in the control deck.
     pub name: String,
@@ -35,11 +35,12 @@ fn default_ui_port() -> u16 {
 impl AgentConfig {
     pub fn agent_ws_url(&self) -> String {
         let base = self.server.trim_end_matches('/');
-        if base.starts_with("ws://") || base.starts_with("wss://") {
-            format!("{base}/api/agent/ws")
-        } else {
-            format!("ws://{base}/api/agent/ws")
-        }
+        let base = match base.split_once("://") {
+            Some(("https" | "wss", rest)) => format!("wss://{rest}"),
+            Some(("http" | "ws", rest)) => format!("ws://{rest}"),
+            _ => format!("ws://{base}"),
+        };
+        format!("{base}/api/agent/ws")
     }
 
     pub fn load(path: &Path) -> Result<Option<Self>> {
@@ -105,5 +106,7 @@ mod tests {
     fn ws_url_from_host_port_or_url() {
         assert_eq!(cfg("server-host:7878").agent_ws_url(), "ws://server-host:7878/api/agent/ws");
         assert_eq!(cfg("wss://server-host/").agent_ws_url(), "wss://server-host/api/agent/ws");
+        assert_eq!(cfg("https://firefight.example.com").agent_ws_url(), "wss://firefight.example.com/api/agent/ws");
+        assert_eq!(cfg("http://server-host:7878/").agent_ws_url(), "ws://server-host:7878/api/agent/ws");
     }
 }

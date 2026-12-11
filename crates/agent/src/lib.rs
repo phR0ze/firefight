@@ -100,6 +100,8 @@ pub async fn run_with(
     ui_listener: TcpListener,
     runner: Runner,
 ) -> Result<()> {
+    // `wss://` uses aws-lc-rs, which offers X25519MLKEM768 first. A later install is a no-op.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (changed, _) = watch::channel(0);
     let (results, mut results_rx) = mpsc::unbounded_channel();
     let (outbox, outbox_rx) = mpsc::unbounded_channel();

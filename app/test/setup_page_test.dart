@@ -23,7 +23,7 @@ void main() {
     expect(find.text('Client display'), findsNothing);
     expect(find.text('Control deck'), findsNothing);
 
-    await tester.enterText(find.widgetWithText(TextField, 'Server (host:port)'), 'deck-host:7878');
+    await tester.enterText(find.widgetWithText(TextField, 'Server (host:port or https:// URL)'), 'deck-host:7878');
     await tester.enterText(find.widgetWithText(TextField, 'Admin token'), 'secret');
     await tester.tap(find.text('Continue'));
     await tester.pump();

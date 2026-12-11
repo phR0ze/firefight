@@ -1,7 +1,8 @@
 # systemd user unit for the firefight server.
 # Install: copy to ~/.config/systemd/user/ and run
 #   systemctl --user enable --now firefight-server
-# Adjust ExecStart to where firefight-server is installed.
+# Adjust ExecStart to where firefight-server is installed. Behind a TLS reverse proxy, append
+# `--bind 127.0.0.1:7878` so it is only reachable through the proxy.
 [Unit]
 Description=firefight task server
 After=network-online.target

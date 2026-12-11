@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:material_ui/material_ui.dart';
 
 import '../api/admin_api.dart';
+import '../api/server_url.dart';
 import '../api/stores.dart';
 import '../models.dart';
 import '../theme.dart';
@@ -35,6 +36,7 @@ class DeckPage extends StatefulWidget {
 class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
   late final store = DeckStore(server: widget.server, token: widget.token)..connect();
   late final api = AdminApi(server: widget.server, token: widget.token);
+  late final _exposed = ServerUrl.tryParse(widget.server)?.exposed ?? false;
 
   /// Selected tab in the compact (phone) layout: 0 tasks, 1 hosts.
   // Compact layout tabs: hosts first (the default), tasks second.
@@ -142,6 +144,7 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                     compact: compact,
                     connected: store.connected,
                     error: store.error,
+                    exposed: _exposed,
                     onNew: store.connected ? () => _edit() : null,
                     onBulk: (op) =>
                         store.connected && _anyApplies(store, op) ? () => guard(context, () => api.bulkAll(op)) : null,
@@ -234,6 +237,7 @@ class _Header extends StatelessWidget {
     required this.compact,
     required this.connected,
     required this.error,
+    required this.exposed,
     required this.onNew,
     required this.onBulk,
     required this.onHostOp,
@@ -244,6 +248,9 @@ class _Header extends StatelessWidget {
   final bool compact;
   final bool connected;
   final String? error;
+
+  /// Plain HTTP to another machine: shows a "not encrypted" warning.
+  final bool exposed;
   final VoidCallback? onNew;
 
   /// Handler for a bulk button, or null to disable it.
@@ -284,6 +291,23 @@ class _Header extends StatelessWidget {
               ],
             ),
           ),
+          if (exposed) ...[
+            const SizedBox(width: 12),
+            Tooltip(
+              message:
+                  'Not encrypted: the admin token and task commands cross the network in clear text. '
+                  'Put the server behind a TLS proxy and use an https:// address.',
+              child: Row(
+                children: [
+                  const Icon(Icons.lock_open, size: 16, color: Palette.amber),
+                  if (!compact) ...[
+                    const SizedBox(width: 4),
+                    const Text('Not encrypted', style: TextStyle(color: Palette.amber, fontSize: 12)),
+                  ],
+                ],
+              ),
+            ),
+          ],
           const Spacer(),
           if (compact)
             PopupMenuButton<VoidCallback>(

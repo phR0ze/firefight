@@ -6,6 +6,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models.dart';
+import 'server_url.dart';
 
 /// Tracks the offset between a remote clock and ours from `server_now` samples.
 class ClockSync {
@@ -41,7 +42,15 @@ abstract class _LiveSocket extends ChangeNotifier {
 
   void connect() {
     _retry?.cancel();
-    final channel = IOWebSocketChannel.connect(uri, headers: headers, pingInterval: const Duration(seconds: 15));
+    final Uri target;
+    try {
+      target = uri;
+    } on FormatException catch (e) {
+      error = e.message;
+      notifyListeners();
+      return;
+    }
+    final channel = IOWebSocketChannel.connect(target, headers: headers, pingInterval: const Duration(seconds: 15));
     _channel = channel;
     channel.ready.then((_) {
       if (_disposed || _channel != channel) return;
@@ -142,7 +151,7 @@ class DeckStore extends _LiveSocket {
   int separateCount(String taskId) => hostRuns.values.where((m) => m.containsKey(taskId)).length;
 
   @override
-  Uri get uri => Uri.parse('ws://$server/api/admin/ws');
+  Uri get uri => ServerUrl.parse(server).ws('/api/admin/ws');
 
   @override
   Map<String, dynamic> get headers => {'Authorization': 'Bearer $token'};
