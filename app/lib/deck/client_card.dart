@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:material_ui/material_ui.dart';
 
 import '../api/admin_api.dart';
@@ -64,6 +65,103 @@ class _CardButton extends StatelessWidget {
       padding: EdgeInsets.zero,
       constraints: BoxConstraints.tightFor(width: size.slot, height: size.slot),
       style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+    );
+  }
+}
+
+/// How long the shutdown button has to be held.
+const holdToShutDown = Duration(seconds: 1);
+
+/// A card button that fires only once held for [holdToShutDown], filling a ring around its icon
+/// meanwhile, so a stray tap can't trigger it. A short tap just shows its tooltip, which says to
+/// hold it. Pointer events are read directly, so the tooltip's own long press doesn't cancel the hold.
+class _HoldButton extends StatefulWidget {
+  const _HoldButton({required this.icon, required this.label, required this.color, required this.onHeld});
+  final IconData icon;
+
+  /// What the button does, e.g. "Shut down".
+  final String label;
+  final Color color;
+  final VoidCallback? onHeld;
+
+  @override
+  State<_HoldButton> createState() => _HoldButtonState();
+}
+
+class _HoldButtonState extends State<_HoldButton> with SingleTickerProviderStateMixin {
+  late final _hold = AnimationController(vsync: this, duration: holdToShutDown)..addStatusListener(_done);
+  final _tooltip = GlobalKey<TooltipState>();
+  Offset? _down;
+
+  @override
+  void dispose() {
+    _hold.dispose();
+    super.dispose();
+  }
+
+  void _done(AnimationStatus status) {
+    if (status != AnimationStatus.completed) return;
+    _down = null;
+    _hold.reset();
+    widget.onHeld?.call();
+  }
+
+  void _start(PointerDownEvent e) {
+    if (widget.onHeld == null) return;
+    _down = e.localPosition;
+    _hold.forward(from: 0);
+  }
+
+  /// Let go early, or moved off (e.g. scrolling the list): no shutdown.
+  void _cancel({bool hint = false}) {
+    if (_down == null) return;
+    _down = null;
+    _hold.reset();
+    if (hint) _tooltip.currentState?.ensureTooltipVisible();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = _metrics(context);
+    final enabled = widget.onHeld != null;
+    final color = enabled ? widget.color : Theme.of(context).disabledColor;
+    return Tooltip(
+      key: _tooltip,
+      message: enabled ? 'Hold to ${widget.label.toLowerCase()}' : widget.label,
+      child: Listener(
+        onPointerDown: _start,
+        onPointerMove: (e) {
+          if (_down case final down? when (e.localPosition - down).distance > kTouchSlop) _cancel();
+        },
+        onPointerUp: (_) => _cancel(hint: true),
+        onPointerCancel: (_) => _cancel(),
+        child: MouseRegion(
+          cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+          child: SizedBox.square(
+            dimension: m.slot,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                AnimatedBuilder(
+                  animation: _hold,
+                  builder: (_, _) => _hold.value == 0
+                      ? const SizedBox.shrink()
+                      : SizedBox.square(
+                          dimension: m.slot - 8,
+                          child: CircularProgressIndicator(
+                            value: _hold.value,
+                            strokeWidth: 3,
+                            color: widget.color,
+                            backgroundColor: widget.color.withValues(alpha: 0.2),
+                          ),
+                        ),
+                ),
+                Icon(widget.icon, size: m.icon, color: color),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -260,6 +358,10 @@ class ClientCard extends StatelessWidget {
   );
 
   Widget _opButton(BuildContext context, ClientOp op) {
+    final send = client.canDo(op) ? () => guard(context, () => api.clientOp(client.id, op)) : null;
+    if (op == ClientOp.shutdown) {
+      return _HoldButton(icon: op.icon, label: op.label, color: op.color, onHeld: send);
+    }
     return _CardButton(
       icon: op.icon,
       tooltip: switch (op) {
@@ -267,7 +369,7 @@ class ClientCard extends StatelessWidget {
         _ => op.label,
       },
       color: op.color,
-      onPressed: client.canDo(op) ? () => guard(context, () => api.clientOp(client.id, op)) : null,
+      onPressed: send,
     );
   }
 

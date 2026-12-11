@@ -3,6 +3,8 @@ import 'package:firefight/api/stores.dart';
 import 'package:firefight/deck/client_card.dart';
 import 'package:firefight/models.dart';
 import 'package:firefight/theme.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -132,7 +134,7 @@ void main() {
     expect(button("Start this client's timers").onPressed, isNull, reason: 'no timers');
     expect(button('Log in').onPressed, isNotNull);
     expect(button('Lock the screen').onPressed, isNull, reason: 'nobody to lock');
-    expect(button('Shut down').onPressed, isNotNull);
+    expect(find.byTooltip('Hold to shut down'), findsOneWidget);
 
     void update(Map<String, dynamic> c) => store.onEvent({'type': 'client_updated', 'client': c});
     update(client(screen: {'logged_in': true, 'locked': true, 'can_login': true}));
@@ -145,7 +147,70 @@ void main() {
     await show();
     expect(button('Log in').onPressed, isNull);
     expect(button('Lock the screen').onPressed, isNull);
-    expect(button('Shut down').onPressed, isNull);
+    expect(find.byTooltip('Shut down'), findsOneWidget, reason: 'disabled, so no hold hint');
+  });
+
+  testWidgets('shutting a client down takes a hold, not a tap', (tester) async {
+    final sent = <String>[];
+    final api = AdminApi(
+      server: 'unused:1',
+      token: 't',
+      client: MockClient((req) async {
+        sent.add('${req.method} ${req.url.path}');
+        return http.Response('', 202);
+      }),
+    );
+    final store = DeckStore(server: 'unused:1', token: 't');
+    addTearDown(store.dispose);
+    store.onEvent({
+      'type': 'snapshot',
+      'timers': <dynamic>[],
+      'runs': <dynamic>[],
+      'client_runs': <dynamic>[],
+      'clients': [
+        {
+          'id': 'a',
+          'name': 'A',
+          'hostname': 'host',
+          'status': 'approved',
+          'online': true,
+          'last_seen': null,
+          'assigned_timers': <dynamic>[],
+          'last_result': null,
+          'screen': {'logged_in': true, 'locked': false, 'can_login': true},
+        },
+      ],
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: ClientsPanel(store: store, api: api),
+        ),
+      ),
+    );
+    final power = find.byTooltip('Hold to shut down');
+
+    await tester.tap(power);
+    await tester.pump(const Duration(seconds: 2));
+    expect(sent, isEmpty, reason: 'a tap only shows the hint');
+
+    final scroll = await tester.startGesture(tester.getCenter(power));
+    await tester.pump();
+    await tester.pump(holdToShutDown * 0.3);
+    await scroll.moveBy(const Offset(0, -40));
+    await tester.pump(holdToShutDown * 2);
+    await scroll.up();
+    expect(sent, isEmpty, reason: 'moving off, e.g. to scroll, cancels');
+
+    final hold = await tester.startGesture(tester.getCenter(power));
+    await tester.pump(); // starts the ring's animation clock
+    await tester.pump(holdToShutDown * 0.6);
+    expect(sent, isEmpty);
+    await tester.pump(holdToShutDown * 0.5);
+    await hold.up();
+    await tester.pump(const Duration(seconds: 2));
+    expect(sent, ['POST /api/admin/clients/a/shutdown']);
   });
 
   testWidgets("a timer chip opens a panel to adjust the client's run", (tester) async {

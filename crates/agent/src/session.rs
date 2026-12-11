@@ -7,8 +7,9 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -16,6 +17,14 @@ use tokio::sync::watch;
 /// How often logind is asked which session is on the screen.
 const POLL: Duration = Duration::from_secs(2);
 const SEAT: &str = "seat0";
+
+/// Screensavers that lock the screen without telling logind (no `LockedHint`), such as
+/// xfce4-screensaver, asked over the session's D-Bus instead. Desktop-specific ones go first: some
+/// desktops own the freedesktop name only to take inhibit requests.
+const SCREENSAVERS: &[&str] =
+    &["org.xfce.ScreenSaver", "org.mate.ScreenSaver", "org.cinnamon.ScreenSaver", "org.freedesktop.ScreenSaver"];
+/// How long to wait before asking every screensaver again when none answered (it may start late).
+const REPROBE: Duration = Duration::from_secs(30);
 
 /// A graphical user session on the machine's screen.
 #[derive(Debug, PartialEq, Eq)]
@@ -47,16 +56,34 @@ pub fn watch() -> Sessions {
     let (tx, rx) = watch::channel::<Option<Arc<Session>>>(None);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(POLL);
+        let mut saver = Saver::default();
         loop {
             tick.tick().await;
             let tracked = tx.borrow().as_ref().map(|s| s.id.clone());
-            let next = match tokio::task::spawn_blocking(move || screen_session(tracked.as_deref())).await {
-                Ok(Ok(next)) => next,
-                Ok(Err(e)) => {
+            let polled = tokio::task::spawn_blocking(move || {
+                let next = screen_session(tracked.as_deref()).map(|next| {
+                    next.map(|mut s| {
+                        s.locked = s.locked || saver.active(&s);
+                        s
+                    })
+                });
+                (next, saver)
+            })
+            .await;
+            let next = match polled {
+                Ok((Ok(next), s)) => {
+                    saver = s;
+                    next
+                }
+                Ok((Err(e), s)) => {
+                    saver = s;
                     tracing::debug!("asking logind for the active session failed: {e:#}");
                     continue;
                 }
-                Err(_) => continue,
+                Err(_) => {
+                    saver = Saver::default();
+                    continue;
+                }
             };
             tx.send_if_modified(|cur| {
                 let key = |s: Option<&Session>| s.map(|s| (s.id.clone(), s.locked));
@@ -80,6 +107,46 @@ pub fn watch() -> Sessions {
         }
     });
     rx
+}
+
+/// Which of [`SCREENSAVERS`] answers in the session on the screen, found by asking each in turn.
+#[derive(Default)]
+struct Saver {
+    session: Option<String>,
+    service: Option<&'static str>,
+    probed: Option<Instant>,
+}
+
+impl Saver {
+    /// Whether the screensaver in `session` is active, and so (on these desktops) locked.
+    fn active(&mut self, session: &Session) -> bool {
+        if self.session.as_deref() != Some(session.id.as_str()) {
+            *self = Saver { session: Some(session.id.clone()), ..Saver::default() };
+        }
+        if let Some(service) = self.service {
+            match session.screensaver_active(service) {
+                Some(active) => return active,
+                None => self.service = None,
+            }
+        }
+        if self.probed.is_some_and(|at| at.elapsed() < REPROBE) {
+            return false;
+        }
+        self.probed = Some(Instant::now());
+        for &service in SCREENSAVERS {
+            if let Some(active) = session.screensaver_active(service) {
+                tracing::debug!(session = %session.id, "{service} reports the screensaver state");
+                self.service = Some(service);
+                return active;
+            }
+        }
+        false
+    }
+}
+
+/// D-Bus object path of a screensaver service: `org.xfce.ScreenSaver` -> `/org/xfce/ScreenSaver`.
+fn screensaver_path(service: &str) -> String {
+    format!("/{}", service.replace('.', "/"))
 }
 
 /// The graphical user session on the screen. When the screen shows something else (a greeter-based
@@ -204,6 +271,21 @@ impl Session {
             }
         }
         Ok(cmd)
+    }
+
+    /// Ask `service` whether its screensaver is active, as the session's user over its D-Bus. `None`
+    /// if nothing by that name answers.
+    fn screensaver_active(&self, service: &str) -> Option<bool> {
+        let mut cmd = self.command("dbus-send").ok()?;
+        cmd.args(["--session", "--print-reply", "--reply-timeout=1000"])
+            .arg(format!("--dest={service}"))
+            .arg(screensaver_path(service))
+            .arg(format!("{service}.GetActive"));
+        let out = cmd.as_std_mut().stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&out.stdout).contains("boolean true"))
     }
 
     /// The environment of the session's desktop: taken from one of the user's processes in the
