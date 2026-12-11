@@ -102,8 +102,14 @@ pub enum ActionKind {
     /// Log a user in at the client's screen with the login command configured on the client
     /// itself (system-mode agents only). Skipped if someone is already logged in.
     Login,
+    /// Log out the session on the client's screen. Skipped if nobody is logged in.
+    Logout,
+    /// Lock the session on the client's screen. Skipped if nobody is logged in.
+    Lock,
     /// Unlock every locked session on the client (`loginctl unlock-sessions`).
     Unlock,
+    /// Shut the client down (`systemctl poweroff`).
+    Shutdown,
 }
 
 /// How an action is sequenced relative to the one before it.
@@ -261,6 +267,11 @@ mod tests {
     fn built_in_actions_are_bare_tags() {
         assert_eq!(serde_json::to_string(&ActionKind::Login).unwrap(), r#"{"type":"login"}"#);
         assert_eq!(serde_json::from_str::<ActionKind>(r#"{"type":"unlock"}"#).unwrap(), ActionKind::Unlock);
+        for (json, kind) in
+            [("lock", ActionKind::Lock), ("logout", ActionKind::Logout), ("shutdown", ActionKind::Shutdown)]
+        {
+            assert_eq!(serde_json::from_str::<ActionKind>(&format!(r#"{{"type":"{json}"}}"#)).unwrap(), kind);
+        }
     }
 
     #[test]

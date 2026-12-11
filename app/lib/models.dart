@@ -113,7 +113,10 @@ sealed class ActionKind {
     ),
     'command' => CommandAction(j['cmd'] as String),
     'login' => const LoginAction(),
+    'logout' => const LogoutAction(),
+    'lock' => const LockAction(),
     'unlock' => const UnlockAction(),
+    'shutdown' => const ShutdownAction(),
     final t => throw FormatException('unknown action $t'),
   };
 }
@@ -144,11 +147,32 @@ class LoginAction extends ActionKind {
   Map<String, dynamic> toJson() => {'type': 'login'};
 }
 
+/// Logs out the session on the client's screen; skipped if nobody is logged in.
+class LogoutAction extends ActionKind {
+  const LogoutAction();
+  @override
+  Map<String, dynamic> toJson() => {'type': 'logout'};
+}
+
+/// Locks the session on the client's screen; skipped if nobody is logged in.
+class LockAction extends ActionKind {
+  const LockAction();
+  @override
+  Map<String, dynamic> toJson() => {'type': 'lock'};
+}
+
 /// Unlocks every locked session on the client.
 class UnlockAction extends ActionKind {
   const UnlockAction();
   @override
   Map<String, dynamic> toJson() => {'type': 'unlock'};
+}
+
+/// Shuts the client down.
+class ShutdownAction extends ActionKind {
+  const ShutdownAction();
+  @override
+  Map<String, dynamic> toJson() => {'type': 'shutdown'};
 }
 
 /// Sounds every agent can play without a file path.

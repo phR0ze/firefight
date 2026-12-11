@@ -132,7 +132,10 @@ class ActionLine extends StatelessWidget {
       ),
       CommandAction(:final cmd) => (r'$', cmd),
       LoginAction() => ('⏻', 'Log in'),
+      LogoutAction() => ('⏻', 'Log out'),
+      LockAction() => ('⏻', 'Lock'),
       UnlockAction() => ('⏻', 'Unlock'),
+      ShutdownAction() => ('⏻', 'Shut down'),
     };
     return Padding(
       padding: const EdgeInsets.only(top: 6),

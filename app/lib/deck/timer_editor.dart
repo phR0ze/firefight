@@ -389,8 +389,17 @@ class _TimerEditorState extends State<TimerEditor> {
                         () => setState(() => _actions.add(TimerAction(kind: const LoginAction()))),
                       ),
                       _AddButton(
+                        '+ Log out',
+                        () => setState(() => _actions.add(TimerAction(kind: const LogoutAction()))),
+                      ),
+                      _AddButton('+ Lock', () => setState(() => _actions.add(TimerAction(kind: const LockAction())))),
+                      _AddButton(
                         '+ Unlock',
                         () => setState(() => _actions.add(TimerAction(kind: const UnlockAction()))),
+                      ),
+                      _AddButton(
+                        '+ Shut down',
+                        () => setState(() => _actions.add(TimerAction(kind: const ShutdownAction()))),
                       ),
                     ],
                   ),
@@ -515,7 +524,10 @@ class _ActionStep extends StatelessWidget {
       SoundAction() => ('♪', 'Play sound'),
       CommandAction() => (r'$', 'Run command'),
       LoginAction() => ('⏻', 'Log in'),
+      LogoutAction() => ('⏻', 'Log out'),
+      LockAction() => ('⏻', 'Lock screen'),
       UnlockAction() => ('⏻', 'Unlock sessions'),
+      ShutdownAction() => ('⏻', 'Shut down'),
     };
     // The connector line is drawn behind the row rather than sized with
     // IntrinsicHeight, which misjudges the fields' height on narrow widths.
@@ -607,14 +619,19 @@ class _ActionStep extends StatelessWidget {
                             initialValue: cmd,
                             autofocus: cmd.isEmpty,
                             style: const TextStyle(fontFamily: monoFamily, fontSize: 13),
-                            decoration: const InputDecoration(hintText: 'e.g. loginctl lock-session'),
+                            decoration: const InputDecoration(hintText: 'e.g. notify-send "5 minutes left"'),
                             onChanged: (v) => onChanged(action.copyWith(kind: CommandAction(v))),
                           ),
                         ),
                         LoginAction() => const _BuiltInNote(
                           'Logs in with the login set up on the client. Skipped if someone is already logged in.',
                         ),
+                        LogoutAction() => const _BuiltInNote(
+                          'Logs out whoever is on the screen. Skipped if nobody is logged in.',
+                        ),
+                        LockAction() => const _BuiltInNote('Locks the screen. Skipped if nobody is logged in.'),
                         UnlockAction() => const _BuiltInNote('Unlocks every locked session on the client.'),
+                        ShutdownAction() => const _BuiltInNote('Shuts the client down.'),
                       },
                     ],
                   ),

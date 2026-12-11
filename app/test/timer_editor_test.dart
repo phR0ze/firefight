@@ -69,7 +69,7 @@ void main() {
     expect(def.actions[1].mode, ActionMode.afterPrevious);
   });
 
-  testWidgets('adds the built-in log in and unlock actions', (tester) async {
+  testWidgets('adds the built-in session and power actions', (tester) async {
     final result = await open(tester);
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
@@ -77,14 +77,25 @@ void main() {
     await tester.enterText(find.byType(TextField).first, 'Morning');
     await tester.tap(find.text('+ Log in'));
     await tester.pump();
-    await tester.tap(find.text('+ Unlock'));
-    await tester.pump();
-    expect(find.text('Unlock sessions'), findsOneWidget);
+    for (final add in ['+ Log out', '+ Lock', '+ Unlock', '+ Shut down']) {
+      // Later buttons scroll below the dialog's edge as steps are added.
+      await tester.ensureVisible(find.text(add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(add));
+      await tester.pump();
+    }
+    expect(find.text('Lock screen', skipOffstage: false), findsOneWidget);
     await tester.tap(find.text('Save timer'));
     await tester.pumpAndSettle();
 
     final def = (await result())!;
-    expect(def.actions.map((a) => a.kind.runtimeType), [LoginAction, UnlockAction]);
+    expect(def.actions.map((a) => a.kind.runtimeType), [
+      LoginAction,
+      LogoutAction,
+      LockAction,
+      UnlockAction,
+      ShutdownAction,
+    ]);
   });
 
   testWidgets('sound duration chips pick a play time or play once', (tester) async {
@@ -151,6 +162,34 @@ void main() {
     expect(def.id, 'x');
     expect(def.focusOnFire, isFalse);
     expect(((def.kind as AtTime).repeat as RepeatDays).days, {Weekday.mon, Weekday.fri});
+  });
+
+  testWidgets('every built-in action fits on a Pixel 8 Pro', (tester) async {
+    // 1344 x 2992 px at the default 3x display size.
+    final result = await open(tester, size: const Size(448, 997));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Bedtime');
+    await tester.tap(find.text('2 · Then do'));
+    await tester.pumpAndSettle();
+    for (final add in ['+ Log in', '+ Log out', '+ Lock', '+ Unlock', '+ Shut down']) {
+      await tester.ensureVisible(find.text(add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(add));
+      await tester.pump();
+    }
+    expect(tester.takeException(), isNull, reason: 'no overflow at phone width');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final def = (await result())!;
+    expect(def.actions.map((a) => a.kind.runtimeType), [
+      LoginAction,
+      LogoutAction,
+      LockAction,
+      UnlockAction,
+      ShutdownAction,
+    ]);
   });
 
   testWidgets('phone layout uses tabs and saves from the app bar', (tester) async {

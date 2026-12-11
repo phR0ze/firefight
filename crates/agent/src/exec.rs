@@ -28,7 +28,7 @@ pub enum Runner {
     /// `sessions` is only used to report the screen and to log out, lock and unlock it.
     User { sound: SoundPlayer, sessions: Sessions },
     /// The agent is a system service. Commands and sounds run as the user logged in on the screen
-    /// (skipped if nobody is); `Login` and `Unlock` run as the agent itself.
+    /// (skipped if nobody is); the built-in session and power actions run as the agent itself.
     System {
         sessions: Sessions,
         /// Set on this machine, never by the server.
@@ -177,6 +177,15 @@ async fn run_action(action: Action, ctx: &Ctx) {
             let (ok, code, msg) = login(&ctx.runner).await;
             report(ok, code, msg)
         }
+        ActionKind::Logout | ActionKind::Lock | ActionKind::Shutdown => {
+            let op = match action.kind {
+                ActionKind::Logout => ClientOp::Logout,
+                ActionKind::Lock => ClientOp::Lock,
+                _ => ClientOp::Shutdown,
+            };
+            let (ok, code, msg) = run_op(op, &ctx.runner).await;
+            report(ok, code, msg)
+        }
         ActionKind::Unlock => {
             tracing::info!("unlocking all sessions");
             let mut cmd = Command::new("loginctl");
@@ -219,9 +228,25 @@ async fn login(runner: &Runner) -> Outcome {
 /// result with no timer and a nil action id, with a message that says what was done.
 pub async fn client_op(op: ClientOp, runner: Runner, results: mpsc::UnboundedSender<ActionResult>) {
     tracing::info!("{} requested from the control deck", op.name());
+    let (ok, exit_code, message) = run_op(op, &runner).await;
+    let message = if ok { message } else { format!("{} failed: {message}", op.name()) };
+    let _ = results.send(ActionResult {
+        timer_id: None,
+        run_id: None,
+        action_id: Uuid::nil(),
+        ok,
+        exit_code,
+        message: truncate(message),
+        at: Utc::now(),
+    });
+}
+
+/// Log in, log out, lock, unlock or shut down, for the deck's buttons and the matching timer
+/// actions. Session operations act on the session on the screen.
+async fn run_op(op: ClientOp, runner: &Runner) -> Outcome {
     let session = runner.sessions().borrow().clone();
-    let (ok, exit_code, message) = match (op, session) {
-        (ClientOp::Login, _) => match login(&runner).await {
+    match (op, session) {
+        (ClientOp::Login, _) => match login(runner).await {
             // Ran the login command, rather than finding someone already logged in.
             (true, Some(code), _) => (true, Some(code), "logged in".into()),
             other => other,
@@ -242,17 +267,7 @@ pub async fn client_op(op: ClientOp, runner: Runner, results: mpsc::UnboundedSen
             cmd.arg(verb).arg(&s.id);
             done(outcome(run_command(cmd).await), did)
         }
-    };
-    let message = if ok { message } else { format!("{} failed: {message}", op.name()) };
-    let _ = results.send(ActionResult {
-        timer_id: None,
-        run_id: None,
-        action_id: Uuid::nil(),
-        ok,
-        exit_code,
-        message: truncate(message),
-        at: Utc::now(),
-    });
+    }
 }
 
 /// `outcome` with its message replaced by `did` when it worked.

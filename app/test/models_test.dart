@@ -32,7 +32,10 @@ void main() {
   test('built-in actions round-trip as bare tags', () {
     for (final json in [
       {'type': 'login'},
+      {'type': 'logout'},
+      {'type': 'lock'},
       {'type': 'unlock'},
+      {'type': 'shutdown'},
     ]) {
       expect(ActionKind.fromJson(json).toJson(), json);
     }
