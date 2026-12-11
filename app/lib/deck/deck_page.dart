@@ -7,9 +7,9 @@ import '../api/stores.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../widgets/logo.dart';
-import '../widgets/timer_card.dart';
-import 'client_card.dart';
-import 'timer_editor.dart';
+import '../widgets/task_card.dart';
+import 'host_card.dart';
+import 'task_editor.dart';
 
 /// Run an API call, surfacing failures as a snackbar.
 Future<void> guard(BuildContext context, Future<void> Function() call) async {
@@ -36,11 +36,11 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
   late final store = DeckStore(server: widget.server, token: widget.token)..connect();
   late final api = AdminApi(server: widget.server, token: widget.token);
 
-  /// Selected tab in the compact (phone) layout: 0 timers, 1 clients.
-  // Compact layout tabs: clients first (the default), timers second.
-  static const _clientsTab = 0;
-  static const _timersTab = 1;
-  int _tab = _clientsTab;
+  /// Selected tab in the compact (phone) layout: 0 tasks, 1 hosts.
+  // Compact layout tabs: hosts first (the default), tasks second.
+  static const _hostsTab = 0;
+  static const _tasksTab = 1;
+  int _tab = _hostsTab;
 
   /// Set once the app leaves the foreground, e.g. Android suspending it.
   bool _backgrounded = false;
@@ -57,7 +57,7 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
       case AppLifecycleState.hidden || AppLifecycleState.paused:
         _backgrounded = true;
       case AppLifecycleState.resumed when _backgrounded:
-        // The socket likely died while suspended; don't wait for the ping or retry timer to notice.
+        // The socket likely died while suspended; don't wait for the ping or retry task to notice.
         _backgrounded = false;
         store.reconnect();
       default:
@@ -71,25 +71,25 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Future<void> _edit([TimerDef? def]) async {
-    final saved = await showDialog<TimerDef>(
+  Future<void> _edit([TaskDef? def]) async {
+    final saved = await showDialog<TaskDef>(
       context: context,
-      builder: (_) => TimerEditor(
+      builder: (_) => TaskEditor(
         initial: def,
-        clients: store.clients.values.where((c) => c.online && c.status == ClientStatus.approved).toList(),
-        onTestRun: (clientId, actions) => api.testRun(clientId, actions),
+        hosts: store.hosts.values.where((c) => c.online && c.status == HostStatus.approved).toList(),
+        onTestRun: (hostId, actions) => api.testRun(hostId, actions),
       ),
     );
     if (saved == null || !mounted) return;
-    await guard(context, () => def == null ? api.createTimer(saved) : api.updateTimer(saved));
+    await guard(context, () => def == null ? api.createTask(saved) : api.updateTask(saved));
   }
 
-  Future<void> _delete(TimerDef def) async {
+  Future<void> _delete(TaskDef def) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete "${def.name}"?'),
-        content: const Text('It will be unassigned from every client.'),
+        content: const Text('It will be unassigned from every host.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(
@@ -100,7 +100,7 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (ok == true && mounted) await guard(context, () => api.deleteTimer(def.id));
+    if (ok == true && mounted) await guard(context, () => api.deleteTask(def.id));
   }
 
   @override
@@ -110,18 +110,18 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
       builder: (context, _) => LayoutBuilder(
         builder: (context, box) {
           final compact = box.maxWidth < compactBreakpoint;
-          final grid = _TimerGrid(store: store, api: api, onEdit: _edit, onDelete: _delete, compact: compact);
-          final clients = ClientsPanel(store: store, api: api);
+          final grid = _TaskGrid(store: store, api: api, onEdit: _edit, onDelete: _delete, compact: compact);
+          final hosts = HostsPanel(store: store, api: api);
           final Widget body;
           if (compact) {
-            body = _tab == _timersTab ? grid : clients;
+            body = _tab == _tasksTab ? grid : hosts;
           } else if (box.maxWidth >= 1100) {
             body = Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(child: grid),
                 const VerticalDivider(width: 1),
-                SizedBox(width: 340, child: clients),
+                SizedBox(width: 340, child: hosts),
               ],
             );
           } else {
@@ -129,11 +129,11 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
               children: [
                 Expanded(flex: 3, child: grid),
                 const Divider(height: 1),
-                Expanded(flex: 2, child: clients),
+                Expanded(flex: 2, child: hosts),
               ],
             );
           }
-          final pending = store.clients.values.where((c) => c.status == ClientStatus.pending).length;
+          final pending = store.hosts.values.where((c) => c.status == HostStatus.pending).length;
           return Scaffold(
             body: SafeArea(
               child: Column(
@@ -145,8 +145,8 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                     onNew: store.connected ? () => _edit() : null,
                     onBulk: (op) =>
                         store.connected && _anyApplies(store, op) ? () => guard(context, () => api.bulkAll(op)) : null,
-                    onClientOp: (op) => store.connected && store.clients.values.any((c) => c.canDo(op))
-                        ? () => guard(context, () => api.clientOpAll(op))
+                    onHostOp: (op) => store.connected && store.hosts.values.any((c) => c.canDo(op))
+                        ? () => guard(context, () => api.hostOpAll(op))
                         : null,
                     onSettings: widget.onSettings,
                   ),
@@ -157,8 +157,8 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            floatingActionButton: compact && _tab == _timersTab && store.connected
-                ? FloatingActionButton(onPressed: () => _edit(), tooltip: 'New timer', child: const Icon(Icons.add))
+            floatingActionButton: compact && _tab == _tasksTab && store.connected
+                ? FloatingActionButton(onPressed: () => _edit(), tooltip: 'New task', child: const Icon(Icons.add))
                 : null,
             bottomNavigationBar: compact
                 ? NavigationBar(
@@ -171,9 +171,9 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                           label: Text('$pending'),
                           child: const Icon(Icons.devices_outlined),
                         ),
-                        label: 'Clients',
+                        label: 'Hosts',
                       ),
-                      const NavigationDestination(icon: Icon(Icons.timer_outlined), label: 'Timers'),
+                      const NavigationDestination(icon: Icon(Icons.timer_outlined), label: 'Tasks'),
                     ],
                   )
                 : null,
@@ -219,14 +219,14 @@ class _ConnectionBanner extends StatelessWidget {
   }
 }
 
-/// Whether [op] would change any timer assigned to an approved client.
+/// Whether [op] would change any task assigned to an approved host.
 bool _anyApplies(DeckStore store, BulkOp op) {
-  final approved = store.clients.values.where((c) => c.status == ClientStatus.approved);
-  final copies = approved.expand((c) => store.clientRuns[c.id]?.values ?? const <TimerRun>[]);
-  // Resetting all also brings clients following their own copy back in step.
+  final approved = store.hosts.values.where((c) => c.status == HostStatus.approved);
+  final copies = approved.expand((c) => store.hostRuns[c.id]?.values ?? const <TaskRun>[]);
+  // Resetting all also brings hosts following their own copy back in step.
   if (op == BulkOp.reset && copies.isNotEmpty) return true;
-  return op.appliesToAny(approved.expand((c) => c.assignedTimers), store.timers, (id) => store.runs[id]) ||
-      copies.any((r) => store.timers[r.timerId] != null && op.appliesTo(store.timers[r.timerId]!, r));
+  return op.appliesToAny(approved.expand((c) => c.assignedTasks), store.tasks, (id) => store.runs[id]) ||
+      copies.any((r) => store.tasks[r.taskId] != null && op.appliesTo(store.tasks[r.taskId]!, r));
 }
 
 class _Header extends StatelessWidget {
@@ -236,7 +236,7 @@ class _Header extends StatelessWidget {
     required this.error,
     required this.onNew,
     required this.onBulk,
-    required this.onClientOp,
+    required this.onHostOp,
     required this.onSettings,
   });
 
@@ -249,19 +249,19 @@ class _Header extends StatelessWidget {
   /// Handler for a bulk button, or null to disable it.
   final VoidCallback? Function(BulkOp) onBulk;
 
-  /// Handler for a client operation on every client, or null to disable it.
-  final VoidCallback? Function(ClientOp) onClientOp;
+  /// Handler for a host operation on every host, or null to disable it.
+  final VoidCallback? Function(HostOp) onHostOp;
   final VoidCallback onSettings;
 
-  /// Client operations in menu order, grouped by the dividers between them.
-  static const _clientOpGroups = [
-    [ClientOp.login, ClientOp.logout],
-    [ClientOp.lock, ClientOp.unlock],
-    [ClientOp.shutdown],
+  /// Host operations in menu order, grouped by the dividers between them.
+  static const _hostOpGroups = [
+    [HostOp.login, HostOp.logout],
+    [HostOp.lock, HostOp.unlock],
+    [HostOp.shutdown],
   ];
 
-  static Widget _opIcon(ClientOp op, {required bool enabled}) =>
-      Icon(op.icon, color: op == ClientOp.shutdown && enabled ? Palette.red : null);
+  static Widget _opIcon(HostOp op, {required bool enabled}) =>
+      Icon(op.icon, color: op == HostOp.shutdown && enabled ? Palette.red : null);
 
   @override
   Widget build(BuildContext context) {
@@ -291,7 +291,7 @@ class _Header extends StatelessWidget {
               icon: const Icon(Icons.more_vert),
               onSelected: (action) => action(),
               itemBuilder: (_) => [
-                _MenuHeading('TIMERS'),
+                _MenuHeading('TASKS'),
                 for (final op in BulkOp.values)
                   PopupMenuItem(
                     value: onBulk(op),
@@ -299,13 +299,13 @@ class _Header extends StatelessWidget {
                     child: ListTile(leading: Icon(op.icon), title: Text('${op.label} all'), dense: true),
                   ),
                 const PopupMenuDivider(),
-                _MenuHeading('CLIENTS'),
-                for (final op in ClientOp.values)
+                _MenuHeading('HOSTS'),
+                for (final op in HostOp.values)
                   PopupMenuItem(
-                    value: onClientOp(op),
-                    enabled: onClientOp(op) != null,
+                    value: onHostOp(op),
+                    enabled: onHostOp(op) != null,
                     child: ListTile(
-                      leading: _opIcon(op, enabled: onClientOp(op) != null),
+                      leading: _opIcon(op, enabled: onHostOp(op) != null),
                       title: Text('${op.label} all'),
                       dense: true,
                     ),
@@ -331,8 +331,8 @@ class _Header extends StatelessWidget {
             for (final op in BulkOp.values) ...[
               Tooltip(
                 message: op == BulkOp.reset
-                    ? 'Reset every timer assigned to a client, in step on every client'
-                    : '${op.label} every timer assigned to a client',
+                    ? 'Reset every task assigned to a host, in step on every host'
+                    : '${op.label} every task assigned to a host',
                 child: OutlinedButton.icon(
                   onPressed: onBulk(op),
                   icon: Icon(op.icon, size: 20),
@@ -343,30 +343,30 @@ class _Header extends StatelessWidget {
             ],
             MenuAnchor(
               builder: (context, menu, _) => Tooltip(
-                message: 'Log in, lock or shut down every client at once',
+                message: 'Log in, lock or shut down every host at once',
                 child: OutlinedButton.icon(
                   onPressed: () => menu.isOpen ? menu.close() : menu.open(),
                   icon: const Icon(Icons.devices_outlined, size: 20),
                   label: const Row(
                     mainAxisSize: MainAxisSize.min,
-                    children: [Text('Clients'), Icon(Icons.arrow_drop_down, size: 20)],
+                    children: [Text('Hosts'), Icon(Icons.arrow_drop_down, size: 20)],
                   ),
                 ),
               ),
               menuChildren: [
-                for (final (i, group) in _clientOpGroups.indexed) ...[
+                for (final (i, group) in _hostOpGroups.indexed) ...[
                   if (i > 0) const Divider(),
                   for (final op in group)
                     MenuItemButton(
-                      leadingIcon: _opIcon(op, enabled: onClientOp(op) != null),
-                      onPressed: onClientOp(op),
+                      leadingIcon: _opIcon(op, enabled: onHostOp(op) != null),
+                      onPressed: onHostOp(op),
                       child: Text('${op.label} all'),
                     ),
                 ],
               ],
             ),
             const SizedBox(width: 8),
-            FilledButton(onPressed: onNew, child: const Text('+ New timer')),
+            FilledButton(onPressed: onNew, child: const Text('+ New task')),
           ],
         ],
       ),
@@ -384,8 +384,8 @@ class _MenuHeading extends PopupMenuItem<VoidCallback> {
       );
 }
 
-class _TimerGrid extends StatelessWidget {
-  const _TimerGrid({
+class _TaskGrid extends StatelessWidget {
+  const _TaskGrid({
     required this.store,
     required this.api,
     required this.onEdit,
@@ -394,19 +394,19 @@ class _TimerGrid extends StatelessWidget {
   });
   final DeckStore store;
   final AdminApi api;
-  final void Function(TimerDef) onEdit;
-  final void Function(TimerDef) onDelete;
+  final void Function(TaskDef) onEdit;
+  final void Function(TaskDef) onDelete;
 
-  /// Phone layout: tighter padding, and no dragging since clients are on another tab.
+  /// Phone layout: tighter padding, and no dragging since hosts are on another tab.
   final bool compact;
 
   @override
   Widget build(BuildContext context) {
-    if (store.timers.isEmpty) {
+    if (store.tasks.isEmpty) {
       return Center(
         child: Text(
           store.connected
-              ? 'No timers yet. Create one with ${compact ? 'the + button' : '"+ New timer"'}.'
+              ? 'No tasks yet. Create one with ${compact ? 'the + button' : '"+ New task"'}.'
               : 'Waiting for the server…',
           style: const TextStyle(color: Palette.muted),
         ),
@@ -423,10 +423,10 @@ class _TimerGrid extends StatelessWidget {
             spacing: gap,
             runSpacing: gap,
             children: [
-              for (final def in store.timers.values)
+              for (final def in store.tasks.values)
                 SizedBox(
                   width: width,
-                  child: _DeckTimerCard(
+                  child: _DeckTaskCard(
                     def: def,
                     run: store.runs[def.id],
                     store: store,
@@ -444,8 +444,8 @@ class _TimerGrid extends StatelessWidget {
   }
 }
 
-class _DeckTimerCard extends StatelessWidget {
-  const _DeckTimerCard({
+class _DeckTaskCard extends StatelessWidget {
+  const _DeckTaskCard({
     required this.def,
     required this.run,
     required this.store,
@@ -454,14 +454,14 @@ class _DeckTimerCard extends StatelessWidget {
     required this.onDelete,
     required this.draggable,
   });
-  final TimerDef def;
-  final TimerRun? run;
+  final TaskDef def;
+  final TaskRun? run;
   final DeckStore store;
   final AdminApi api;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
 
-  /// Whether the card can be dragged onto a client card.
+  /// Whether the card can be dragged onto a host card.
   final bool draggable;
 
   @override
@@ -472,7 +472,7 @@ class _DeckTimerCard extends StatelessWidget {
     void op(String name, {int? secs}) => guard(context, () => api.control(def.id, name, secs: secs));
 
     final (label, action, primary) = switch (state) {
-      // Stops the clients' actions and sounds and returns the timer to its start.
+      // Stops the hosts' actions and sounds and returns the task to its start.
       RunState.firing => ('Reset', () => op('reset'), true),
       RunState.running when isAtTime => ('Disarm', () => op('reset'), false),
       RunState.running => ('Pause', () => op('pause'), false),
@@ -480,7 +480,7 @@ class _DeckTimerCard extends StatelessWidget {
       RunState.idle => (isAtTime ? 'Arm' : 'Start', () => op('start'), false),
     };
 
-    final card = TimerCard(
+    final card = TaskCard(
       def: def,
       run: run,
       serverNow: store.clock.now,
@@ -501,9 +501,9 @@ class _DeckTimerCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Tooltip(
-                message: 'Started from a client card. Reset here to bring them back in step.',
+                message: 'Started from a host card. Reset here to bring them back in step.',
                 child: Text(
-                  '$separate client${separate == 1 ? '' : 's'} running separately',
+                  '$separate host${separate == 1 ? '' : 's'} running separately',
                   style: const TextStyle(color: Palette.muted, fontSize: 12),
                 ),
               ),
@@ -554,7 +554,7 @@ class _DeckTimerCard extends StatelessWidget {
 
     if (!draggable) return card;
 
-    // Drag a card onto a client to assign it.
+    // Drag a card onto a host to assign it.
     final feedback = Material(
       color: Colors.transparent,
       child: Container(

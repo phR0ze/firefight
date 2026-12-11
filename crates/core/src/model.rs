@@ -4,22 +4,22 @@ use chrono::{NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub type TimerId = Uuid;
-pub type ClientId = Uuid;
+pub type TaskId = Uuid;
+pub type HostId = Uuid;
 pub type ActionId = Uuid;
 pub type RunId = Uuid;
 
-/// A reusable timer definition configured from the control deck.
+/// A reusable task definition configured from the control deck.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TimerDef {
-    pub id: TimerId,
+pub struct TaskDef {
+    pub id: TaskId,
     pub name: String,
-    pub kind: TimerKind,
-    /// Actions executed on every assigned client when the timer finishes.
+    pub kind: TaskKind,
+    /// Actions executed on every assigned host when the task finishes.
     #[serde(default)]
     pub actions: Vec<Action>,
     /// Whether client displays bring their window to the front (out of the tray or from
-    /// behind other windows) when the timer starts firing.
+    /// behind other windows) when the task starts firing.
     #[serde(default = "default_focus_on_fire")]
     pub focus_on_fire: bool,
 }
@@ -28,13 +28,13 @@ pub fn default_focus_on_fire() -> bool {
     true
 }
 
-impl TimerDef {
+impl TaskDef {
     /// Checks shared by the admin API and the server's declarative config.
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {
             return Err("name is required".into());
         }
-        if let TimerKind::Countdown { duration_secs: 0 } = self.kind {
+        if let TaskKind::Countdown { duration_secs: 0 } = self.kind {
             return Err("duration must be greater than zero".into());
         }
         Ok(())
@@ -43,7 +43,7 @@ impl TimerDef {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum TimerKind {
+pub enum TaskKind {
     /// Counts down a fixed duration once started.
     Countdown { duration_secs: u64 },
     /// Fires at a wall-clock time in the server's local timezone.
@@ -88,7 +88,7 @@ pub struct Action {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ActionKind {
-    /// Play a bundled sound by name or an absolute file path on the client.
+    /// Play a bundled sound by name or an absolute file path on the host.
     Sound {
         sound: String,
         /// 0.0 - 1.0
@@ -97,18 +97,18 @@ pub enum ActionKind {
         #[serde(default)]
         duration_secs: Option<u32>,
     },
-    /// Run a shell command via `sh -c` on the client.
+    /// Run a shell command via `sh -c` on the host.
     Command { cmd: String },
-    /// Log a user in at the client's screen with the login command configured on the client
+    /// Log a user in at the host's screen with the login command configured on the host
     /// itself (system-mode agents only). Skipped if someone is already logged in.
     Login,
-    /// Log out the session on the client's screen. Skipped if nobody is logged in.
+    /// Log out the session on the host's screen. Skipped if nobody is logged in.
     Logout,
-    /// Lock the session on the client's screen. Skipped if nobody is logged in.
+    /// Lock the session on the host's screen. Skipped if nobody is logged in.
     Lock,
-    /// Unlock every locked session on the client (`loginctl unlock-sessions`).
+    /// Unlock every locked session on the host (`loginctl unlock-sessions`).
     Unlock,
-    /// Shut the client down (`systemctl poweroff`).
+    /// Shut the host down (`systemctl poweroff`).
     Shutdown,
 }
 
@@ -125,24 +125,24 @@ pub enum ActionMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ClientStatus {
+pub enum HostStatus {
     Pending,
     Approved,
 }
 
-/// A client as presented to the control deck (no secrets).
+/// A host as presented to the control deck (no secrets).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ClientView {
-    pub id: ClientId,
+pub struct HostView {
+    pub id: HostId,
     pub name: String,
     pub hostname: String,
-    pub status: ClientStatus,
+    pub status: HostStatus,
     pub online: bool,
     pub last_seen: Option<chrono::DateTime<chrono::Utc>>,
-    pub assigned_timers: Vec<TimerId>,
+    pub assigned_tasks: Vec<TaskId>,
     pub last_result: Option<ActionResult>,
-    /// The session on the client's screen, as last reported by its agent. `None` while offline or
-    /// when the agent is too old to report it (and so to take [`ClientOp`]s).
+    /// The session on the host's screen, as last reported by its agent. `None` while offline or
+    /// when the agent is too old to report it (and so to take [`HostOp`]s).
     #[serde(default)]
     pub screen: Option<ScreenState>,
 }
@@ -158,10 +158,10 @@ pub struct ScreenState {
     pub can_login: bool,
 }
 
-/// Something the control deck asks a client's machine to do, outside of any timer.
+/// Something the control deck asks a host's machine to do, outside of any task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ClientOp {
+pub enum HostOp {
     Login,
     Logout,
     Lock,
@@ -169,8 +169,8 @@ pub enum ClientOp {
     Shutdown,
 }
 
-impl ClientOp {
-    pub const ALL: [ClientOp; 5] = [Self::Login, Self::Logout, Self::Lock, Self::Unlock, Self::Shutdown];
+impl HostOp {
+    pub const ALL: [HostOp; 5] = [Self::Login, Self::Logout, Self::Lock, Self::Unlock, Self::Shutdown];
 
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|op| op.name() == s)
@@ -186,7 +186,7 @@ impl ClientOp {
         }
     }
 
-    /// Whether this would do anything on a client whose screen is in `screen`.
+    /// Whether this would do anything on a host whose screen is in `screen`.
     pub fn applies(self, screen: &ScreenState) -> bool {
         match self {
             Self::Login => !screen.logged_in && screen.can_login,
@@ -198,10 +198,10 @@ impl ClientOp {
     }
 }
 
-/// Outcome of a single action executed on a client.
+/// Outcome of a single action executed on a host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActionResult {
-    pub timer_id: Option<TimerId>,
+    pub task_id: Option<TaskId>,
     pub run_id: Option<RunId>,
     pub action_id: ActionId,
     pub ok: bool,
@@ -230,11 +230,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timer_def_json_round_trip() {
-        let def = TimerDef {
+    fn task_def_json_round_trip() {
+        let def = TaskDef {
             id: Uuid::new_v4(),
             name: "Stand-up".into(),
-            kind: TimerKind::AtTime { time: NaiveTime::from_hms_opt(9, 45, 0).unwrap(), repeat: Repeat::Weekdays },
+            kind: TaskKind::AtTime { time: NaiveTime::from_hms_opt(9, 45, 0).unwrap(), repeat: Repeat::Weekdays },
             actions: vec![
                 Action {
                     id: Uuid::new_v4(),
@@ -252,14 +252,14 @@ mod tests {
         let json = serde_json::to_string(&def).unwrap();
         assert!(json.contains(r#""time":"09:45""#));
         assert!(json.contains(r#""type":"at_time""#));
-        assert_eq!(serde_json::from_str::<TimerDef>(&json).unwrap(), def);
+        assert_eq!(serde_json::from_str::<TaskDef>(&json).unwrap(), def);
     }
 
     #[test]
-    fn timer_def_defaults_to_focus() {
+    fn task_def_defaults_to_focus() {
         let json =
             r#"{"id":"00000000-0000-0000-0000-000000000000","name":"t","kind":{"type":"countdown","duration_secs":5}}"#;
-        let def = serde_json::from_str::<TimerDef>(json).unwrap();
+        let def = serde_json::from_str::<TaskDef>(json).unwrap();
         assert!(def.focus_on_fire);
     }
 
@@ -275,15 +275,15 @@ mod tests {
     }
 
     #[test]
-    fn client_ops_follow_the_screen() {
+    fn host_ops_follow_the_screen() {
         let screen = |logged_in, locked, can_login| ScreenState { logged_in, locked, can_login };
-        let applies = |s: &ScreenState| ClientOp::ALL.into_iter().filter(|op| op.applies(s)).collect::<Vec<_>>();
-        use ClientOp::*;
+        let applies = |s: &ScreenState| HostOp::ALL.into_iter().filter(|op| op.applies(s)).collect::<Vec<_>>();
+        use HostOp::*;
         assert_eq!(applies(&screen(false, false, true)), [Login, Shutdown]);
         assert_eq!(applies(&screen(false, false, false)), [Shutdown], "agent can't log in");
         assert_eq!(applies(&screen(true, false, true)), [Logout, Lock, Shutdown]);
         assert_eq!(applies(&screen(true, true, true)), [Logout, Unlock, Shutdown]);
-        assert!(ClientOp::ALL.into_iter().all(|op| ClientOp::parse(op.name()) == Some(op)));
+        assert!(HostOp::ALL.into_iter().all(|op| HostOp::parse(op.name()) == Some(op)));
         assert_eq!(serde_json::to_string(&Shutdown).unwrap(), r#""shutdown""#);
     }
 

@@ -1,5 +1,5 @@
 import 'package:firefight/api/stores.dart';
-import 'package:firefight/client/client_page.dart';
+import 'package:firefight/client/host_page.dart';
 import 'package:firefight/theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,21 +7,21 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   testWidgets('has no settings: the agent runs the display', (tester) async {
     // Port 1 on loopback refuses connections.
-    await tester.pumpWidget(MaterialApp(theme: buildTheme(), home: const ClientPage(agentPort: 1)));
+    await tester.pumpWidget(MaterialApp(theme: buildTheme(), home: const HostPage(agentPort: 1)));
     expect(find.byTooltip('Settings'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 
-  test('only newly firing runs of focus-on-fire timers bring the display forward', () {
-    Map<String, dynamic> timer(String id, {required bool focus}) => {
+  test('only newly firing runs of focus-on-fire tasks bring the display forward', () {
+    Map<String, dynamic> task(String id, {required bool focus}) => {
       'id': id,
       'name': id,
       'kind': {'type': 'countdown', 'duration_secs': 60},
       'focus_on_fire': focus,
     };
-    Map<String, dynamic> run(String timerId, String state) => {
-      'run_id': 'run-$timerId',
-      'timer_id': timerId,
+    Map<String, dynamic> run(String taskId, String state) => {
+      'run_id': 'run-$taskId',
+      'task_id': taskId,
       'state': state,
       'ends_at': null,
       'remaining_ms': 0,
@@ -31,9 +31,9 @@ void main() {
       ..onEvent({
         'type': 'state',
         'status': 'approved',
-        'client_id': 'c',
+        'host_id': 'c',
         'name': 'n',
-        'timers': [timer('loud', focus: true), timer('quiet', focus: false)],
+        'tasks': [task('loud', focus: true), task('quiet', focus: false)],
         'runs': runs,
         'server_now': DateTime.utc(2026).toIso8601String(),
       });

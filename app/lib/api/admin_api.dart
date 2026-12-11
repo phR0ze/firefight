@@ -41,46 +41,46 @@ class AdminApi {
     return res.body.isEmpty ? null : jsonDecode(res.body);
   }
 
-  Future<TimerDef> createTimer(TimerDef def) async =>
-      TimerDef.fromJson(await _send('POST', '/timers', body: def.toDraftJson()) as Map<String, dynamic>);
+  Future<TaskDef> createTask(TaskDef def) async =>
+      TaskDef.fromJson(await _send('POST', '/tasks', body: def.toDraftJson()) as Map<String, dynamic>);
 
-  Future<TimerDef> updateTimer(TimerDef def) async =>
-      TimerDef.fromJson(await _send('PUT', '/timers/${def.id}', body: def.toDraftJson()) as Map<String, dynamic>);
+  Future<TaskDef> updateTask(TaskDef def) async =>
+      TaskDef.fromJson(await _send('PUT', '/tasks/${def.id}', body: def.toDraftJson()) as Map<String, dynamic>);
 
-  Future<void> deleteTimer(String id) => _send('DELETE', '/timers/$id');
+  Future<void> deleteTask(String id) => _send('DELETE', '/tasks/$id');
 
   /// `op` is one of start, pause, reset, dismiss, add, subtract. [secs] applies to the last two.
   Future<void> control(String id, String op, {int? secs}) =>
-      _send('POST', '/timers/$id/$op', query: secs == null ? null : {'secs': '$secs'});
+      _send('POST', '/tasks/$id/$op', query: secs == null ? null : {'secs': '$secs'});
 
-  Future<void> approveClient(String id) => _send('POST', '/clients/$id/approve');
+  Future<void> approveHost(String id) => _send('POST', '/hosts/$id/approve');
 
-  Future<void> removeClient(String id) => _send('DELETE', '/clients/$id');
+  Future<void> removeHost(String id) => _send('DELETE', '/hosts/$id');
 
-  Future<void> renameClient(String id, String name) => _send('PATCH', '/clients/$id', body: {'name': name});
+  Future<void> renameHost(String id, String name) => _send('PATCH', '/hosts/$id', body: {'name': name});
 
-  Future<void> setAssignments(String id, List<String> timers) =>
-      _send('PUT', '/clients/$id/assignments', body: {'timers': timers});
+  Future<void> setAssignments(String id, List<String> tasks) =>
+      _send('PUT', '/hosts/$id/assignments', body: {'tasks': tasks});
 
-  /// Apply [op] to every timer assigned to a client.
-  Future<void> bulkClient(String id, BulkOp op) => _send('POST', '/clients/$id/${op.name}');
+  /// Apply [op] to every task assigned to a host.
+  Future<void> bulkHost(String id, BulkOp op) => _send('POST', '/hosts/$id/${op.name}');
 
-  /// `op` is reset, dismiss, add or subtract, applied to one of a client's timers for that client only.
-  Future<void> controlClient(String clientId, String timerId, String op, {int? secs}) =>
-      _send('POST', '/clients/$clientId/timers/$timerId/$op', query: secs == null ? null : {'secs': '$secs'});
+  /// `op` is reset, dismiss, add or subtract, applied to one of a host's tasks for that host only.
+  Future<void> controlHost(String hostId, String taskId, String op, {int? secs}) =>
+      _send('POST', '/hosts/$hostId/tasks/$taskId/$op', query: secs == null ? null : {'secs': '$secs'});
 
-  /// Apply [op] to every timer assigned to any approved client.
-  Future<void> bulkAll(BulkOp op) => _send('POST', '/clients/${op.name}');
+  /// Apply [op] to every task assigned to any approved host.
+  Future<void> bulkAll(BulkOp op) => _send('POST', '/hosts/${op.name}');
 
-  /// Ask a client's machine to log in, log out, lock, unlock or shut down.
-  Future<void> clientOp(String id, ClientOp op) => _send('POST', '/clients/$id/${op.name}');
+  /// Ask a host's machine to log in, log out, lock, unlock or shut down.
+  Future<void> hostOp(String id, HostOp op) => _send('POST', '/hosts/$id/${op.name}');
 
-  /// [clientOp] on every online client it applies to.
-  Future<void> clientOpAll(ClientOp op) => _send('POST', '/clients/${op.name}');
+  /// [hostOp] on every online host it applies to.
+  Future<void> hostOpAll(HostOp op) => _send('POST', '/hosts/${op.name}');
 
-  Future<void> testRun(String clientId, List<TimerAction> actions) => _send(
+  Future<void> testRun(String hostId, List<TaskAction> actions) => _send(
     'POST',
-    '/clients/$clientId/test',
+    '/hosts/$hostId/test',
     body: {
       'actions': [for (final a in actions) a.toJson()],
     },

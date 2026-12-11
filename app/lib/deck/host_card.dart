@@ -5,7 +5,7 @@ import '../api/admin_api.dart';
 import '../api/stores.dart';
 import '../models.dart';
 import '../theme.dart';
-import '../widgets/timer_card.dart';
+import '../widgets/task_card.dart';
 import 'adjust_panel.dart';
 import 'deck_page.dart';
 
@@ -17,25 +17,25 @@ extension BulkOpIcon on BulkOp {
   };
 }
 
-extension ClientOpIcon on ClientOp {
+extension HostOpIcon on HostOp {
   IconData get icon => switch (this) {
-    ClientOp.login => Icons.login_rounded,
-    ClientOp.logout => Icons.logout_rounded,
-    ClientOp.lock => Icons.lock_rounded,
-    ClientOp.unlock => Icons.lock_open_rounded,
-    ClientOp.shutdown => Icons.power_settings_new_rounded,
+    HostOp.login => Icons.login_rounded,
+    HostOp.logout => Icons.logout_rounded,
+    HostOp.lock => Icons.lock_rounded,
+    HostOp.unlock => Icons.lock_open_rounded,
+    HostOp.shutdown => Icons.power_settings_new_rounded,
   };
 
-  /// Colour of this operation's button on a client card.
+  /// Colour of this operation's button on a host card.
   Color get color => switch (this) {
-    ClientOp.login => Palette.blue,
-    ClientOp.lock => Palette.amber,
-    ClientOp.shutdown => Palette.red,
-    ClientOp.logout || ClientOp.unlock => Palette.text,
+    HostOp.login => Palette.blue,
+    HostOp.lock => Palette.amber,
+    HostOp.shutdown => Palette.red,
+    HostOp.logout || HostOp.unlock => Palette.text,
   };
 }
 
-/// Sizes on the clients panel. `slot` is the square each card button sits in, so the card's two
+/// Sizes on the hosts panel. `slot` is the square each card button sits in, so the card's two
 /// rows of buttons line up in columns. Touch screens get bigger text, more room and Material's
 /// 48dp minimum touch target.
 typedef _Metrics = ({double icon, double slot, double title, double text, double label, double padding, double gap});
@@ -166,16 +166,16 @@ class _HoldButtonState extends State<_HoldButton> with SingleTickerProviderState
   }
 }
 
-/// Side panel listing clients: pending ones to approve, approved ones as drop targets.
-class ClientsPanel extends StatelessWidget {
-  const ClientsPanel({super.key, required this.store, required this.api});
+/// Side panel listing hosts: pending ones to approve, approved ones as drop targets.
+class HostsPanel extends StatelessWidget {
+  const HostsPanel({super.key, required this.store, required this.api});
   final DeckStore store;
   final AdminApi api;
 
   @override
   Widget build(BuildContext context) {
-    final pending = store.clients.values.where((c) => c.status == ClientStatus.pending).toList();
-    final approved = store.clients.values.where((c) => c.status == ClientStatus.approved).toList()
+    final pending = store.hosts.values.where((c) => c.status == HostStatus.pending).toList();
+    final approved = store.hosts.values.where((c) => c.status == HostStatus.approved).toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     final m = _metrics(context);
     return ColoredBox(
@@ -183,20 +183,20 @@ class ClientsPanel extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          const _SectionTitle('CLIENTS', hint: 'Drag a timer onto a client to assign it'),
+          const _SectionTitle('HOSTS', hint: 'Drag a task onto a host to assign it'),
           if (approved.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
-                'No clients yet. Start firefight-agent on a machine and approve it here.',
+                'No hosts yet. Start firefight-agent on a machine and approve it here.',
                 style: TextStyle(color: Palette.muted, fontSize: m.text + 1),
               ),
             ),
-          for (final c in approved) ClientCard(client: c, store: store, api: api),
+          for (final c in approved) HostCard(host: c, store: store, api: api),
           if (pending.isNotEmpty) ...[
             const SizedBox(height: 12),
             const _SectionTitle('AWAITING APPROVAL', hint: 'Approve only machines you recognise'),
-            for (final c in pending) _PendingCard(client: c, api: api),
+            for (final c in pending) _PendingCard(host: c, api: api),
           ],
         ],
       ),
@@ -237,8 +237,8 @@ class _OnlineDot extends StatelessWidget {
 }
 
 class _PendingCard extends StatelessWidget {
-  const _PendingCard({required this.client, required this.api});
-  final ClientView client;
+  const _PendingCard({required this.host, required this.api});
+  final HostView host;
   final AdminApi api;
 
   @override
@@ -257,11 +257,11 @@ class _PendingCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              _OnlineDot(client.online),
+              _OnlineDot(host.online),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  client.name,
+                  host.name,
                   style: TextStyle(fontSize: m.title, fontWeight: FontWeight.w600),
                 ),
               ),
@@ -269,7 +269,7 @@ class _PendingCard extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            '${client.hostname} · ${client.id.substring(0, 8)}',
+            '${host.hostname} · ${host.id.substring(0, 8)}',
             style: TextStyle(color: Palette.muted, fontSize: m.text),
           ),
           const SizedBox(height: 10),
@@ -277,13 +277,13 @@ class _PendingCard extends StatelessWidget {
             children: [
               Expanded(
                 child: FilledButton(
-                  onPressed: () => guard(context, () => api.approveClient(client.id)),
+                  onPressed: () => guard(context, () => api.approveHost(host.id)),
                   child: const Text('Approve'),
                 ),
               ),
               const SizedBox(width: 8),
               OutlinedButton(
-                onPressed: () => guard(context, () => api.removeClient(client.id)),
+                onPressed: () => guard(context, () => api.removeHost(host.id)),
                 child: const Text('Reject'),
               ),
             ],
@@ -294,18 +294,18 @@ class _PendingCard extends StatelessWidget {
   }
 }
 
-class ClientCard extends StatelessWidget {
-  const ClientCard({super.key, required this.client, required this.store, required this.api});
-  final ClientView client;
+class HostCard extends StatelessWidget {
+  const HostCard({super.key, required this.host, required this.store, required this.api});
+  final HostView host;
   final DeckStore store;
   final AdminApi api;
 
   Future<void> _rename(BuildContext context) async {
-    final ctrl = TextEditingController(text: client.name);
+    final ctrl = TextEditingController(text: host.name);
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Rename client'),
+        title: const Text('Rename host'),
         content: TextField(controller: ctrl, autofocus: true, onSubmitted: (v) => Navigator.pop(ctx, v)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -314,26 +314,26 @@ class ClientCard extends StatelessWidget {
       ),
     );
     if (name != null && name.trim().isNotEmpty && context.mounted) {
-      await guard(context, () => api.renameClient(client.id, name.trim()));
+      await guard(context, () => api.renameHost(host.id, name.trim()));
     }
   }
 
-  /// Checklist of every timer, for assigning without drag-and-drop (phones).
+  /// Checklist of every task, for assigning without drag-and-drop (phones).
   Future<void> _assign(BuildContext context) async {
     final ids = await showModalBottomSheet<List<String>>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => AssignSheet(client: client, timers: store.timers.values.toList()),
+      builder: (_) => AssignSheet(host: host, tasks: store.tasks.values.toList()),
     );
-    if (ids != null && context.mounted) await guard(context, () => api.setAssignments(client.id, ids));
+    if (ids != null && context.mounted) await guard(context, () => api.setAssignments(host.id, ids));
   }
 
   Future<void> _remove(BuildContext context) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Remove "${client.name}"?'),
+        title: Text('Remove "${host.name}"?'),
         content: const Text('Its credentials are revoked. If the agent keeps running it will ask to pair again.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -345,27 +345,27 @@ class ClientCard extends StatelessWidget {
         ],
       ),
     );
-    if (ok == true && context.mounted) await guard(context, () => api.removeClient(client.id));
+    if (ok == true && context.mounted) await guard(context, () => api.removeHost(host.id));
   }
 
-  Widget _timerButton(BuildContext context, BulkOp op) => _CardButton(
+  Widget _taskButton(BuildContext context, BulkOp op) => _CardButton(
     icon: op.icon,
-    tooltip: "${op.label} this client's timers",
+    tooltip: "${op.label} this host's tasks",
     color: op == BulkOp.start ? Palette.amber : Palette.text,
-    onPressed: op.appliesToAny(client.assignedTimers, store.timers, (id) => store.runFor(client.id, id))
-        ? () => guard(context, () => api.bulkClient(client.id, op))
+    onPressed: op.appliesToAny(host.assignedTasks, store.tasks, (id) => store.runFor(host.id, id))
+        ? () => guard(context, () => api.bulkHost(host.id, op))
         : null,
   );
 
-  Widget _opButton(BuildContext context, ClientOp op) {
-    final send = client.canDo(op) ? () => guard(context, () => api.clientOp(client.id, op)) : null;
-    if (op == ClientOp.shutdown) {
+  Widget _opButton(BuildContext context, HostOp op) {
+    final send = host.canDo(op) ? () => guard(context, () => api.hostOp(host.id, op)) : null;
+    if (op == HostOp.shutdown) {
       return _HoldButton(icon: op.icon, label: op.label, color: op.color, onHeld: send);
     }
     return _CardButton(
       icon: op.icon,
       tooltip: switch (op) {
-        ClientOp.lock || ClientOp.unlock => '${op.label} the screen',
+        HostOp.lock || HostOp.unlock => '${op.label} the screen',
         _ => op.label,
       },
       color: op.color,
@@ -375,13 +375,12 @@ class ClientCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final screen = client.screen;
+    final screen = host.screen;
     final m = _metrics(context);
-    final running = BulkOp.pause.appliesToAny(client.assignedTimers, store.timers, (id) => store.runFor(client.id, id));
+    final running = BulkOp.pause.appliesToAny(host.assignedTasks, store.tasks, (id) => store.runFor(host.id, id));
     return DragTarget<String>(
-      onWillAcceptWithDetails: (d) => !client.assignedTimers.contains(d.data),
-      onAcceptWithDetails: (d) =>
-          guard(context, () => api.setAssignments(client.id, [...client.assignedTimers, d.data])),
+      onWillAcceptWithDetails: (d) => !host.assignedTasks.contains(d.data),
+      onAcceptWithDetails: (d) => guard(context, () => api.setAssignments(host.id, [...host.assignedTasks, d.data])),
       builder: (context, candidates, _) {
         final hovering = candidates.isNotEmpty;
         return AnimatedContainer(
@@ -398,18 +397,18 @@ class ClientCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  _OnlineDot(client.online),
+                  _OnlineDot(host.online),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      client.name,
+                      host.name,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: m.title, fontWeight: FontWeight.w600),
                     ),
                   ),
-                  // Pause while any of the client's timers run, otherwise start.
-                  _timerButton(context, running ? BulkOp.pause : BulkOp.start),
-                  _timerButton(context, BulkOp.reset),
+                  // Pause while any of the host's tasks run, otherwise start.
+                  _taskButton(context, running ? BulkOp.pause : BulkOp.start),
+                  _taskButton(context, BulkOp.reset),
                   PopupMenuButton<String>(
                     tooltip: 'More',
                     padding: EdgeInsets.zero,
@@ -426,7 +425,7 @@ class ClientCard extends StatelessWidget {
                       _ => _remove(context),
                     },
                     itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'assign', child: Text('Assign timers…')),
+                      PopupMenuItem(value: 'assign', child: Text('Assign tasks…')),
                       PopupMenuItem(value: 'rename', child: Text('Rename')),
                       PopupMenuItem(value: 'remove', child: Text('Remove')),
                     ],
@@ -437,32 +436,31 @@ class ClientCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      client.hostname,
+                      host.hostname,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: Palette.muted, fontSize: m.text),
                     ),
                   ),
-                  _opButton(context, screen?.loggedIn ?? false ? ClientOp.logout : ClientOp.login),
-                  _opButton(context, screen?.locked ?? false ? ClientOp.unlock : ClientOp.lock),
-                  _opButton(context, ClientOp.shutdown),
+                  _opButton(context, screen?.loggedIn ?? false ? HostOp.logout : HostOp.login),
+                  _opButton(context, screen?.locked ?? false ? HostOp.unlock : HostOp.lock),
+                  _opButton(context, HostOp.shutdown),
                 ],
               ),
               const SizedBox(height: 8),
-              if (client.assignedTimers.isEmpty)
+              if (host.assignedTasks.isEmpty)
                 Text(
-                  hovering ? 'Drop to assign' : 'No timers assigned',
+                  hovering ? 'Drop to assign' : 'No tasks assigned',
                   style: TextStyle(color: Palette.muted, fontSize: m.text),
                 ),
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  for (final id in client.assignedTimers)
-                    _TimerChip(client: client, timerId: id, store: store, api: api),
+                  for (final id in host.assignedTasks) _TaskChip(host: host, taskId: id, store: store, api: api),
                 ],
               ),
-              if (client.lastResult case final r?) _LastResult(result: r, timerName: store.timers[r.timerId]?.name),
+              if (host.lastResult case final r?) _LastResult(result: r, taskName: store.tasks[r.taskId]?.name),
             ],
           ),
         );
@@ -471,12 +469,12 @@ class ClientCard extends StatelessWidget {
   }
 }
 
-/// One of a client's timers on its card. Tapping it opens a panel to adjust the timer for
-/// this client only; the delete button unassigns it.
-class _TimerChip extends StatelessWidget {
-  const _TimerChip({required this.client, required this.timerId, required this.store, required this.api});
-  final ClientView client;
-  final String timerId;
+/// One of a host's tasks on its card. Tapping it opens a panel to adjust the task for
+/// this host only; the delete button unassigns it.
+class _TaskChip extends StatelessWidget {
+  const _TaskChip({required this.host, required this.taskId, required this.store, required this.api});
+  final HostView host;
+  final String taskId;
   final DeckStore store;
   final AdminApi api;
 
@@ -484,16 +482,16 @@ class _TimerChip extends StatelessWidget {
     final box = context.findRenderObject()! as RenderBox;
     final overlay = Navigator.of(context, rootNavigator: true).overlay!.context.findRenderObject()! as RenderBox;
     final anchor = box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
-    showAdjustPanel(context, anchor: anchor, store: store, api: api, clientId: client.id, timerId: timerId);
+    showAdjustPanel(context, anchor: anchor, store: store, api: api, hostId: host.id, taskId: taskId);
   }
 
   @override
   Widget build(BuildContext context) {
-    final def = store.timers[timerId];
-    final run = store.runFor(client.id, timerId);
+    final def = store.tasks[taskId];
+    final run = store.runFor(host.id, taskId);
     final state = run?.state ?? RunState.idle;
     final firing = state == RunState.firing;
-    final separate = store.clientRuns[client.id]?.containsKey(timerId) ?? false;
+    final separate = store.hostRuns[host.id]?.containsKey(taskId) ?? false;
     return InputChip(
       label: _ChipLabel(
         name: def?.name ?? 'unknown',
@@ -502,22 +500,20 @@ class _TimerChip extends StatelessWidget {
         separate: separate,
         serverNow: store.clock.now,
       ),
-      tooltip: def == null ? null : 'Adjust this timer on this client',
+      tooltip: def == null ? null : 'Adjust this task on this host',
       onPressed: def == null ? null : () => _adjust(context),
       visualDensity: VisualDensity.compact,
       backgroundColor: const Color(0xFF20242C),
       side: BorderSide(color: firing ? Palette.amber : Palette.border),
       deleteButtonTooltipMessage: 'Unassign',
-      onDeleted: () => guard(
-        context,
-        () => api.setAssignments(client.id, client.assignedTimers.where((t) => t != timerId).toList()),
-      ),
+      onDeleted: () =>
+          guard(context, () => api.setAssignments(host.id, host.assignedTasks.where((t) => t != taskId).toList())),
     );
   }
 }
 
-/// A timer's name on a client card, plus the state and time left of the run the
-/// client follows, whether its own copy or the shared one.
+/// A task's name on a host card, plus the state and time left of the run the
+/// host follows, whether its own copy or the shared one.
 class _ChipLabel extends StatelessWidget {
   const _ChipLabel({
     required this.name,
@@ -527,10 +523,10 @@ class _ChipLabel extends StatelessWidget {
     required this.serverNow,
   });
   final String name;
-  final TimerKind? kind;
-  final TimerRun? run;
+  final TaskKind? kind;
+  final TaskRun? run;
 
-  /// Whether the client follows its own copy of the run rather than the shared one.
+  /// Whether the host follows its own copy of the run rather than the shared one.
   final bool separate;
   final DateTime Function() serverNow;
 
@@ -542,8 +538,8 @@ class _ChipLabel extends StatelessWidget {
     final c = pillColors(run.state);
     return Tooltip(
       message: separate
-          ? 'Running separately from other clients (${run.state.name})'
-          : 'In step with other clients (${run.state.name})',
+          ? 'Running separately from other hosts (${run.state.name})'
+          : 'In step with other hosts (${run.state.name})',
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -567,19 +563,19 @@ class _ChipLabel extends StatelessWidget {
   }
 }
 
-/// Bottom sheet listing every timer with a checkbox; pops the chosen timer ids
+/// Bottom sheet listing every task with a checkbox; pops the chosen task ids
 /// (in deck order) on Save.
 class AssignSheet extends StatefulWidget {
-  const AssignSheet({super.key, required this.client, required this.timers});
-  final ClientView client;
-  final List<TimerDef> timers;
+  const AssignSheet({super.key, required this.host, required this.tasks});
+  final HostView host;
+  final List<TaskDef> tasks;
 
   @override
   State<AssignSheet> createState() => _AssignSheetState();
 }
 
 class _AssignSheetState extends State<AssignSheet> {
-  late final Set<String> _selected = {...widget.client.assignedTimers};
+  late final Set<String> _selected = {...widget.host.assignedTasks};
 
   @override
   Widget build(BuildContext context) {
@@ -593,20 +589,20 @@ class _AssignSheetState extends State<AssignSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Text(
-                'Timers for ${widget.client.name}',
+                'Tasks for ${widget.host.name}',
                 style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
               ),
             ),
-            if (widget.timers.isEmpty)
+            if (widget.tasks.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(20),
-                child: Text('No timers yet.', style: TextStyle(color: Palette.muted)),
+                child: Text('No tasks yet.', style: TextStyle(color: Palette.muted)),
               ),
             Flexible(
               child: ListView(
                 shrinkWrap: true,
                 children: [
-                  for (final t in widget.timers)
+                  for (final t in widget.tasks)
                     CheckboxListTile(
                       value: _selected.contains(t.id),
                       onChanged: (on) => setState(() => on! ? _selected.add(t.id) : _selected.remove(t.id)),
@@ -626,7 +622,7 @@ class _AssignSheetState extends State<AssignSheet> {
                   const SizedBox(width: 10),
                   FilledButton(
                     onPressed: () => Navigator.pop(context, [
-                      for (final t in widget.timers)
+                      for (final t in widget.tasks)
                         if (_selected.contains(t.id)) t.id,
                     ]),
                     child: const Text('Save'),
@@ -642,9 +638,9 @@ class _AssignSheetState extends State<AssignSheet> {
 }
 
 class _LastResult extends StatelessWidget {
-  const _LastResult({required this.result, required this.timerName});
+  const _LastResult({required this.result, required this.taskName});
   final ActionResult result;
-  final String? timerName;
+  final String? taskName;
 
   @override
   Widget build(BuildContext context) {
@@ -665,7 +661,7 @@ class _LastResult extends StatelessWidget {
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                result.fromClientOp ? '$time ${result.message}' : '$time ${timerName ?? 'test run'}: ${result.message}',
+                result.fromHostOp ? '$time ${result.message}' : '$time ${taskName ?? 'test run'}: ${result.message}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: Palette.muted, fontSize: m.text),

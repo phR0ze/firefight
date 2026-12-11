@@ -4,37 +4,37 @@ import '../api/stores.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../widgets/logo.dart';
-import '../widgets/timer_card.dart';
+import '../widgets/task_card.dart';
 
-/// Display for a client machine: shows the timers assigned to it by the server,
+/// Display for a host machine: shows the tasks assigned to it by the server,
 /// as reported by the local firefight-agent. The agent runs it and sets its port, so it
 /// has no settings.
-class ClientPage extends StatefulWidget {
-  const ClientPage({super.key, required this.agentPort, this.onFiring});
+class HostPage extends StatefulWidget {
+  const HostPage({super.key, required this.agentPort, this.onFiring});
   final int agentPort;
 
-  /// Called when an assigned timer set to focus on fire starts firing, e.g. to bring a
+  /// Called when an assigned task set to focus on fire starts firing, e.g. to bring a
   /// tray-hidden window forward.
   final VoidCallback? onFiring;
 
   @override
-  State<ClientPage> createState() => _ClientPageState();
+  State<HostPage> createState() => _HostPageState();
 }
 
-/// Whether a run firing in [store] that is not among the [seen] runs belongs to a timer set to
+/// Whether a run firing in [store] that is not among the [seen] runs belongs to a task set to
 /// bring the display to the front.
 @visibleForTesting
 bool firingNeedsFocus(AgentStore store, Set<String> seen) {
   final focus = {
-    for (final t in store.timers)
+    for (final t in store.tasks)
       if (t.focusOnFire) t.id,
   };
   return store.runs.values.any(
-    (r) => r.state == RunState.firing && !seen.contains(r.runId) && focus.contains(r.timerId),
+    (r) => r.state == RunState.firing && !seen.contains(r.runId) && focus.contains(r.taskId),
   );
 }
 
-class _ClientPageState extends State<ClientPage> {
+class _HostPageState extends State<HostPage> {
   late final store = AgentStore(port: widget.agentPort)
     ..addListener(_checkFiring)
     ..connect();
@@ -100,20 +100,20 @@ class _ClientPageState extends State<ClientPage> {
       return _Message(
         icon: Icons.hourglass_top,
         title: 'Waiting for approval',
-        detail: 'Approve this machine in the control deck.\nClient id ${store.clientId?.substring(0, 8) ?? '…'}',
+        detail: 'Approve this machine in the control deck.\nHost id ${store.hostId?.substring(0, 8) ?? '…'}',
       );
     }
-    if (store.timers.isEmpty) {
+    if (store.tasks.isEmpty) {
       return const _Message(
         icon: Icons.inbox_outlined,
-        title: 'No timers assigned',
-        detail: 'Drag a timer onto this client in the control deck.',
+        title: 'No tasks assigned',
+        detail: 'Drag a task onto this host in the control deck.',
       );
     }
     return LayoutBuilder(
       builder: (context, box) {
         // Fewer, bigger cards than the deck: this is meant to be read from a distance.
-        final n = store.timers.length;
+        final n = store.tasks.length;
         final columns = n == 1 ? 1 : (box.maxWidth / 520).floor().clamp(1, n);
         const gap = 24.0;
         final width = ((box.maxWidth - 56 - gap * (columns - 1)) / columns).clamp(300.0, 720.0);
@@ -125,10 +125,10 @@ class _ClientPageState extends State<ClientPage> {
               runSpacing: gap,
               alignment: WrapAlignment.center,
               children: [
-                for (final def in store.timers)
+                for (final def in store.tasks)
                   SizedBox(
                     width: width,
-                    child: TimerCard(
+                    child: TaskCard(
                       def: def,
                       run: store.runs[def.id],
                       serverNow: store.clock.now,

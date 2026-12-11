@@ -63,18 +63,18 @@ class RepeatDays extends Repeat {
   String get label => (days.toList()..sort((a, b) => a.index.compareTo(b.index))).map((d) => d.short).join(' ');
 }
 
-sealed class TimerKind {
-  const TimerKind();
+sealed class TaskKind {
+  const TaskKind();
   Map<String, dynamic> toJson();
 
-  static TimerKind fromJson(Map<String, dynamic> j) => switch (j['type']) {
+  static TaskKind fromJson(Map<String, dynamic> j) => switch (j['type']) {
     'countdown' => Countdown(Duration(seconds: j['duration_secs'] as int)),
     'at_time' => AtTime(_parseHhmm(j['time'] as String), Repeat.fromJson(j['repeat'] as Map<String, dynamic>)),
-    final t => throw FormatException('unknown timer kind $t'),
+    final t => throw FormatException('unknown task kind $t'),
   };
 }
 
-class Countdown extends TimerKind {
+class Countdown extends TaskKind {
   const Countdown(this.duration);
   final Duration duration;
   @override
@@ -91,7 +91,7 @@ TimeOfDayHm _parseHhmm(String s) {
 
 String formatHm(TimeOfDayHm t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
-class AtTime extends TimerKind {
+class AtTime extends TaskKind {
   const AtTime(this.time, this.repeat);
   final TimeOfDayHm time;
   final Repeat repeat;
@@ -139,7 +139,7 @@ class CommandAction extends ActionKind {
   Map<String, dynamic> toJson() => {'type': 'command', 'cmd': cmd};
 }
 
-/// Logs a user in at the client's screen with the login command set up on the client itself.
+/// Logs a user in at the host's screen with the login command set up on the host itself.
 /// Needs the agent running as a system service; skipped if someone is already logged in.
 class LoginAction extends ActionKind {
   const LoginAction();
@@ -147,28 +147,28 @@ class LoginAction extends ActionKind {
   Map<String, dynamic> toJson() => {'type': 'login'};
 }
 
-/// Logs out the session on the client's screen; skipped if nobody is logged in.
+/// Logs out the session on the host's screen; skipped if nobody is logged in.
 class LogoutAction extends ActionKind {
   const LogoutAction();
   @override
   Map<String, dynamic> toJson() => {'type': 'logout'};
 }
 
-/// Locks the session on the client's screen; skipped if nobody is logged in.
+/// Locks the session on the host's screen; skipped if nobody is logged in.
 class LockAction extends ActionKind {
   const LockAction();
   @override
   Map<String, dynamic> toJson() => {'type': 'lock'};
 }
 
-/// Unlocks every locked session on the client.
+/// Unlocks every locked session on the host.
 class UnlockAction extends ActionKind {
   const UnlockAction();
   @override
   Map<String, dynamic> toJson() => {'type': 'unlock'};
 }
 
-/// Shuts the client down.
+/// Shuts the host down.
 class ShutdownAction extends ActionKind {
   const ShutdownAction();
   @override
@@ -178,16 +178,16 @@ class ShutdownAction extends ActionKind {
 /// Sounds every agent can play without a file path.
 const bundledSounds = ['gong', 'chime', 'bell'];
 
-class TimerAction {
-  TimerAction({String? id, required this.kind, this.mode = ActionMode.parallel}) : id = id ?? newId();
+class TaskAction {
+  TaskAction({String? id, required this.kind, this.mode = ActionMode.parallel}) : id = id ?? newId();
   final String id;
   final ActionKind kind;
   final ActionMode mode;
 
-  TimerAction copyWith({ActionKind? kind, ActionMode? mode}) =>
-      TimerAction(id: id, kind: kind ?? this.kind, mode: mode ?? this.mode);
+  TaskAction copyWith({ActionKind? kind, ActionMode? mode}) =>
+      TaskAction(id: id, kind: kind ?? this.kind, mode: mode ?? this.mode);
 
-  factory TimerAction.fromJson(Map<String, dynamic> j) => TimerAction(
+  factory TaskAction.fromJson(Map<String, dynamic> j) => TaskAction(
     id: j['id'] as String,
     kind: ActionKind.fromJson(j['kind'] as Map<String, dynamic>),
     mode: j['mode'] == 'after_previous' ? ActionMode.afterPrevious : ActionMode.parallel,
@@ -200,8 +200,8 @@ class TimerAction {
   };
 }
 
-class TimerDef {
-  const TimerDef({
+class TaskDef {
+  const TaskDef({
     required this.id,
     required this.name,
     required this.kind,
@@ -210,17 +210,17 @@ class TimerDef {
   });
   final String id;
   final String name;
-  final TimerKind kind;
-  final List<TimerAction> actions;
+  final TaskKind kind;
+  final List<TaskAction> actions;
 
-  /// Whether client displays bring their window to the front when the timer starts firing.
+  /// Whether client displays bring their window to the front when the task starts firing.
   final bool focusOnFire;
 
-  factory TimerDef.fromJson(Map<String, dynamic> j) => TimerDef(
+  factory TaskDef.fromJson(Map<String, dynamic> j) => TaskDef(
     id: j['id'] as String,
     name: j['name'] as String,
-    kind: TimerKind.fromJson(j['kind'] as Map<String, dynamic>),
-    actions: [for (final a in (j['actions'] as List? ?? [])) TimerAction.fromJson(a as Map<String, dynamic>)],
+    kind: TaskKind.fromJson(j['kind'] as Map<String, dynamic>),
+    actions: [for (final a in (j['actions'] as List? ?? [])) TaskAction.fromJson(a as Map<String, dynamic>)],
     focusOnFire: j['focus_on_fire'] as bool? ?? true,
   );
 
@@ -243,7 +243,7 @@ class TimerDef {
 
 enum RunState { idle, running, paused, firing }
 
-/// An operation the control deck applies to many timers at once. Mirrors the
+/// An operation the control deck applies to many tasks at once. Mirrors the
 /// server's rules so buttons can be disabled when nothing would change.
 enum BulkOp {
   start('Start'),
@@ -253,7 +253,7 @@ enum BulkOp {
   const BulkOp(this.label);
   final String label;
 
-  bool appliesTo(TimerDef def, TimerRun? run) {
+  bool appliesTo(TaskDef def, TaskRun? run) {
     final state = run?.state ?? RunState.idle;
     return switch (this) {
       BulkOp.start => state == RunState.idle || state == RunState.paused,
@@ -269,30 +269,30 @@ enum BulkOp {
     };
   }
 
-  /// Whether this applies to any of [timerIds], each with the run [runOf] gives.
-  bool appliesToAny(Iterable<String> timerIds, Map<String, TimerDef> timers, TimerRun? Function(String) runOf) =>
-      timerIds.any((id) => timers[id] != null && appliesTo(timers[id]!, runOf(id)));
+  /// Whether this applies to any of [taskIds], each with the run [runOf] gives.
+  bool appliesToAny(Iterable<String> taskIds, Map<String, TaskDef> tasks, TaskRun? Function(String) runOf) =>
+      taskIds.any((id) => tasks[id] != null && appliesTo(tasks[id]!, runOf(id)));
 }
 
-class TimerRun {
-  const TimerRun({
+class TaskRun {
+  const TaskRun({
     required this.runId,
-    required this.timerId,
+    required this.taskId,
     required this.state,
     required this.endsAt,
     required this.remainingMs,
     required this.totalMs,
   });
   final String runId;
-  final String timerId;
+  final String taskId;
   final RunState state;
   final DateTime? endsAt;
   final int remainingMs;
   final int totalMs;
 
-  factory TimerRun.fromJson(Map<String, dynamic> j) => TimerRun(
+  factory TaskRun.fromJson(Map<String, dynamic> j) => TaskRun(
     runId: j['run_id'] as String,
-    timerId: j['timer_id'] as String,
+    taskId: j['task_id'] as String,
     state: RunState.values.byName(j['state'] as String),
     endsAt: j['ends_at'] == null ? null : DateTime.parse(j['ends_at'] as String),
     remainingMs: j['remaining_ms'] as int,
@@ -308,7 +308,7 @@ class TimerRun {
     return Duration(milliseconds: remainingMs);
   }
 
-  /// Whether [time] can be taken off: some must be left, so that shortening a timer
+  /// Whether [time] can be taken off: some must be left, so that shortening a task
   /// never sets off its actions. Mirrors the server's rule.
   bool canSubtract(Duration time, DateTime serverNow) => state != RunState.firing && remainingAt(serverNow) > time;
 
@@ -320,9 +320,9 @@ class TimerRun {
   }
 }
 
-enum ClientStatus { pending, approved }
+enum HostStatus { pending, approved }
 
-/// The session on a client's screen, as its agent reports it.
+/// The session on a host's screen, as its agent reports it.
 class ScreenState {
   const ScreenState({required this.loggedIn, required this.locked, required this.canLogin});
 
@@ -337,53 +337,53 @@ class ScreenState {
       ScreenState(loggedIn: j['logged_in'] as bool, locked: j['locked'] as bool, canLogin: j['can_login'] as bool);
 }
 
-/// Something the control deck asks a client's machine to do. Mirrors the server's rules so
+/// Something the control deck asks a host's machine to do. Mirrors the server's rules so
 /// buttons can be disabled when nothing would change.
-enum ClientOp {
+enum HostOp {
   login('Log in'),
   logout('Log out'),
   lock('Lock'),
   unlock('Unlock'),
   shutdown('Shut down');
 
-  const ClientOp(this.label);
+  const HostOp(this.label);
   final String label;
 
-  /// Whether this would do anything on an online client whose screen is in [screen]. Agents
+  /// Whether this would do anything on an online host whose screen is in [screen]. Agents
   /// that don't report their screen are too old to take any.
   bool appliesTo(ScreenState? screen) {
     if (screen == null) return false;
     return switch (this) {
-      ClientOp.login => !screen.loggedIn && screen.canLogin,
-      ClientOp.logout => screen.loggedIn,
-      ClientOp.lock => screen.loggedIn && !screen.locked,
-      ClientOp.unlock => screen.loggedIn && screen.locked,
-      ClientOp.shutdown => true,
+      HostOp.login => !screen.loggedIn && screen.canLogin,
+      HostOp.logout => screen.loggedIn,
+      HostOp.lock => screen.loggedIn && !screen.locked,
+      HostOp.unlock => screen.loggedIn && screen.locked,
+      HostOp.shutdown => true,
     };
   }
 }
 
 class ActionResult {
   const ActionResult({
-    required this.timerId,
+    required this.taskId,
     required this.actionId,
     required this.ok,
     required this.exitCode,
     required this.message,
     required this.at,
   });
-  final String? timerId;
+  final String? taskId;
   final String actionId;
   final bool ok;
   final int? exitCode;
   final String message;
   final DateTime at;
 
-  /// Reported for a [ClientOp] rather than a timer's action or a test run.
-  bool get fromClientOp => timerId == null && actionId == '00000000-0000-0000-0000-000000000000';
+  /// Reported for a [HostOp] rather than a task's action or a test run.
+  bool get fromHostOp => taskId == null && actionId == '00000000-0000-0000-0000-000000000000';
 
   factory ActionResult.fromJson(Map<String, dynamic> j) => ActionResult(
-    timerId: j['timer_id'] as String?,
+    taskId: j['task_id'] as String?,
     actionId: j['action_id'] as String,
     ok: j['ok'] as bool,
     exitCode: j['exit_code'] as int?,
@@ -392,41 +392,41 @@ class ActionResult {
   );
 }
 
-class ClientView {
-  const ClientView({
+class HostView {
+  const HostView({
     required this.id,
     required this.name,
     required this.hostname,
     required this.status,
     required this.online,
-    required this.assignedTimers,
+    required this.assignedTasks,
     this.lastResult,
     this.screen,
   });
   final String id;
   final String name;
   final String hostname;
-  final ClientStatus status;
+  final HostStatus status;
   final bool online;
-  final List<String> assignedTimers;
+  final List<String> assignedTasks;
   final ActionResult? lastResult;
 
   /// Null while offline, or when the agent is too old to report it.
   final ScreenState? screen;
 
-  factory ClientView.fromJson(Map<String, dynamic> j) => ClientView(
+  factory HostView.fromJson(Map<String, dynamic> j) => HostView(
     id: j['id'] as String,
     name: j['name'] as String,
     hostname: j['hostname'] as String,
-    status: ClientStatus.values.byName(j['status'] as String),
+    status: HostStatus.values.byName(j['status'] as String),
     online: j['online'] as bool,
-    assignedTimers: [for (final t in j['assigned_timers'] as List) t as String],
+    assignedTasks: [for (final t in j['assigned_tasks'] as List) t as String],
     lastResult: j['last_result'] == null ? null : ActionResult.fromJson(j['last_result'] as Map<String, dynamic>),
     screen: j['screen'] == null ? null : ScreenState.fromJson(j['screen'] as Map<String, dynamic>),
   );
 
-  /// Whether [op] can be sent to this client now.
-  bool canDo(ClientOp op) => status == ClientStatus.approved && online && op.appliesTo(screen);
+  /// Whether [op] can be sent to this host now.
+  bool canDo(HostOp op) => status == HostStatus.approved && online && op.appliesTo(screen);
 }
 
 /// `mm:ss`, or `h:mm:ss` from one hour up.
@@ -439,7 +439,7 @@ String formatClock(Duration d) {
 
 /// Compact display for long waits, e.g. "3h 14m" (the mockup's alarm card).
 String formatRemaining(Duration d) {
-  // Round up so a timer never shows 00:00 before it actually fires.
+  // Round up so a task never shows 00:00 before it actually fires.
   final up = Duration(seconds: (d.inMilliseconds / 1000).ceil());
   if (up.inHours >= 1) return '${up.inHours}h ${up.inMinutes.remainder(60).toString().padLeft(2, '0')}m';
   return formatClock(up);

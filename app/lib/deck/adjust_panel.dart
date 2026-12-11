@@ -7,9 +7,9 @@ import '../api/admin_api.dart';
 import '../api/stores.dart';
 import '../models.dart';
 import '../theme.dart';
-import '../widgets/timer_card.dart';
+import '../widgets/task_card.dart';
 
-/// Open the panel for adjusting one of a client's timers, for that client only, just below
+/// Open the panel for adjusting one of a host's tasks, for that host only, just below
 /// [anchor] (global coordinates), or above it when there is no room below. It keeps clear of
 /// the on-screen keyboard.
 Future<void> showAdjustPanel(
@@ -17,8 +17,8 @@ Future<void> showAdjustPanel(
   required Rect anchor,
   required DeckStore store,
   required AdminApi api,
-  required String clientId,
-  required String timerId,
+  required String hostId,
+  required String taskId,
 }) => showGeneralDialog(
   context: context,
   barrierDismissible: true,
@@ -27,7 +27,7 @@ Future<void> showAdjustPanel(
   transitionDuration: const Duration(milliseconds: 120),
   pageBuilder: (context, _, _) => CustomSingleChildLayout(
     delegate: NextToAnchor(anchor, keyboard: MediaQuery.viewInsetsOf(context).bottom),
-    child: AdjustPanel(store: store, api: api, clientId: clientId, timerId: timerId),
+    child: AdjustPanel(store: store, api: api, hostId: hostId, taskId: taskId),
   ),
   transitionBuilder: (_, animation, _, child) => FadeTransition(opacity: animation, child: child),
 );
@@ -63,14 +63,14 @@ class NextToAnchor extends SingleChildLayoutDelegate {
   bool shouldRelayout(NextToAnchor old) => old.anchor != anchor || old.keyboard != keyboard;
 }
 
-/// Steps, exact time, start/pause and reset for one client's run of a timer. Follows the store,
-/// so it stays live, and closes itself if the timer or client goes away.
+/// Steps, exact time, start/pause and reset for one host's run of a task. Follows the store,
+/// so it stays live, and closes itself if the task or host goes away.
 class AdjustPanel extends StatefulWidget {
-  const AdjustPanel({super.key, required this.store, required this.api, required this.clientId, required this.timerId});
+  const AdjustPanel({super.key, required this.store, required this.api, required this.hostId, required this.taskId});
   final DeckStore store;
   final AdminApi api;
-  final String clientId;
-  final String timerId;
+  final String hostId;
+  final String taskId;
 
   @override
   State<AdjustPanel> createState() => _AdjustPanelState();
@@ -95,7 +95,7 @@ class _AdjustPanelState extends State<AdjustPanel> {
       _error = null;
     });
     try {
-      await widget.api.controlClient(widget.clientId, widget.timerId, op, secs: secs);
+      await widget.api.controlHost(widget.hostId, widget.taskId, op, secs: secs);
     } on Object catch (e) {
       if (mounted) setState(() => _error = '$e');
     } finally {
@@ -138,27 +138,27 @@ class _AdjustPanelState extends State<AdjustPanel> {
       listenable: widget.store,
       builder: (context, _) {
         final store = widget.store;
-        final def = store.timers[widget.timerId];
-        final client = store.clients[widget.clientId];
-        if (def == null || client == null || !client.assignedTimers.contains(widget.timerId)) {
+        final def = store.tasks[widget.taskId];
+        final host = store.hosts[widget.hostId];
+        if (def == null || host == null || !host.assignedTasks.contains(widget.taskId)) {
           _close();
           return const SizedBox.shrink();
         }
-        final run = store.runFor(widget.clientId, widget.timerId);
+        final run = store.runFor(widget.hostId, widget.taskId);
         final state = run?.state ?? RunState.idle;
         return Ticking(
           // Keep the countdown and the steps' limits current without retyping a time.
           active: state == RunState.running && !_editing,
-          builder: (_) => _body(def, client, run, state, store.clock.now()),
+          builder: (_) => _body(def, host, run, state, store.clock.now()),
         );
       },
     );
   }
 
-  Widget _body(TimerDef def, ClientView client, TimerRun? run, RunState state, DateTime now) {
+  Widget _body(TaskDef def, HostView host, TaskRun? run, RunState state, DateTime now) {
     final countdown = def.kind is Countdown;
     final firing = state == RunState.firing;
-    final separate = widget.store.clientRuns[widget.clientId]?.containsKey(widget.timerId) ?? false;
+    final separate = widget.store.hostRuns[widget.hostId]?.containsKey(widget.taskId) ?? false;
     final left = run?.remainingAt(now) ?? Duration.zero;
     final canSet = countdown && !firing && !_busy;
 
@@ -197,7 +197,7 @@ class _AdjustPanelState extends State<AdjustPanel> {
                           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                         ),
                         Text(
-                          'on ${client.name} · ${separate ? 'separate' : 'in step'}',
+                          'on ${host.name} · ${separate ? 'separate' : 'in step'}',
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(color: Palette.muted, fontSize: 11),
                         ),
@@ -246,7 +246,7 @@ class _AdjustPanelState extends State<AdjustPanel> {
                       child: _TextAction(
                         icon: Icons.restart_alt_rounded,
                         label: 'Reset',
-                        tooltip: separate ? 'Back in step with other clients' : 'Back to the full time',
+                        tooltip: separate ? 'Back in step with other hosts' : 'Back to the full time',
                         // An idle copy, e.g. with its time changed, can be put back in step.
                         onPressed: !_busy && (separate || state != RunState.idle) ? () => _op('reset') : null,
                       ),
@@ -278,7 +278,7 @@ class _AdjustPanelState extends State<AdjustPanel> {
     );
   }
 
-  Widget _timeDisplay(TimerDef def, RunState state, Duration left, bool canSet) {
+  Widget _timeDisplay(TaskDef def, RunState state, Duration left, bool canSet) {
     final text = switch ((state, def.kind)) {
       (RunState.firing, _) => 'FIRING',
       (RunState.idle, AtTime(:final time)) => formatHm(time),
@@ -357,7 +357,7 @@ class _AdjustPanelState extends State<AdjustPanel> {
   }
 }
 
-/// Round up so the panel never shows 00:00 before the timer fires.
+/// Round up so the panel never shows 00:00 before the task fires.
 Duration _roundUp(Duration d) => Duration(seconds: (d.inMilliseconds / 1000).ceil());
 
 class _StepButton extends StatelessWidget {

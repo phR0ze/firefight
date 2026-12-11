@@ -1,4 +1,4 @@
-//! Persisted server state: timer definitions, clients and their assignments.
+//! Persisted server state: task definitions, hosts and their assignments.
 
 use std::fs;
 use std::io::Write;
@@ -7,31 +7,34 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use firefight_core::model::{ClientId, ClientStatus, TimerDef, TimerId};
+use firefight_core::model::{HostId, HostStatus, TaskDef, TaskId};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ClientRecord {
-    pub id: ClientId,
+pub struct HostRecord {
+    pub id: HostId,
     pub name: String,
     pub hostname: String,
-    pub status: ClientStatus,
+    pub status: HostStatus,
     /// SHA-256 of the agent's token. `None` until the token is issued, which
     /// happens on the first connection after approval.
     pub token_hash: Option<String>,
-    pub assigned_timers: Vec<TimerId>,
+    #[serde(alias = "assigned_timers")]
+    pub assigned_tasks: Vec<TaskId>,
     pub last_seen: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Persisted {
-    pub timers: Vec<TimerDef>,
-    pub clients: Vec<ClientRecord>,
-    /// Timers last put here by the declarative config, so ones dropped from it get deleted.
-    #[serde(default)]
-    pub managed_timers: Vec<TimerId>,
+    #[serde(alias = "timers")]
+    pub tasks: Vec<TaskDef>,
+    #[serde(alias = "clients")]
+    pub hosts: Vec<HostRecord>,
+    /// Tasks last put here by the declarative config, so ones dropped from it get deleted.
+    #[serde(default, alias = "managed_timers")]
+    pub managed_tasks: Vec<TaskId>,
 }
 
 pub struct Store {
@@ -58,16 +61,16 @@ impl Store {
         write_private(&self.path, &json)
     }
 
-    pub fn timer(&self, id: TimerId) -> Option<&TimerDef> {
-        self.data.timers.iter().find(|t| t.id == id)
+    pub fn task(&self, id: TaskId) -> Option<&TaskDef> {
+        self.data.tasks.iter().find(|t| t.id == id)
     }
 
-    pub fn client(&self, id: ClientId) -> Option<&ClientRecord> {
-        self.data.clients.iter().find(|c| c.id == id)
+    pub fn host(&self, id: HostId) -> Option<&HostRecord> {
+        self.data.hosts.iter().find(|c| c.id == id)
     }
 
-    pub fn client_mut(&mut self, id: ClientId) -> Option<&mut ClientRecord> {
-        self.data.clients.iter_mut().find(|c| c.id == id)
+    pub fn host_mut(&mut self, id: HostId) -> Option<&mut HostRecord> {
+        self.data.hosts.iter_mut().find(|c| c.id == id)
     }
 }
 
@@ -132,5 +135,18 @@ mod tests {
         let h = hash_token(&t);
         assert!(token_matches(&t, &h));
         assert!(!token_matches(&new_token(), &h));
+    }
+
+    #[test]
+    fn loads_state_saved_before_the_host_and_task_rename() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        let old = format!(
+            r#"{{"timers":[],"managed_timers":["{id}"],"clients":[{{"id":"{id}","name":"n","hostname":"h",
+            "status":"approved","token_hash":null,"assigned_timers":["{id}"],"last_seen":null}}]}}"#
+        );
+        let data: Persisted = serde_json::from_str(&old).unwrap();
+        assert_eq!(data.hosts.len(), 1);
+        assert_eq!(data.hosts[0].assigned_tasks.len(), 1);
+        assert_eq!(data.managed_tasks.len(), 1);
     }
 }

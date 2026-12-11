@@ -75,7 +75,7 @@ async fn main() -> Result<()> {
             server: server.clone().context(format!("--server is required on first run\n{USAGE}"))?,
             name: config::hostname(),
             ui_port: DEFAULT_AGENT_UI_PORT,
-            client_id: None,
+            host_id: None,
             token: None,
             enroll_key: None,
         },
@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
     if let Some(s) = server {
         if s != cfg.server {
             // Credentials belong to a specific server.
-            cfg.client_id = None;
+            cfg.host_id = None;
             cfg.token = None;
         }
         cfg.server = s;

@@ -1,11 +1,11 @@
 //! Server + agent in one process: pair, assign, start, and verify the agent
-//! executes the timer's command when it finishes.
+//! executes the task's command when it finishes.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use firefight_agent::config::AgentConfig;
-use firefight_core::model::{ClientStatus, ClientView, TimerDef};
+use firefight_core::model::{HostStatus, HostView, TaskDef};
 use serde_json::json;
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -37,7 +37,7 @@ impl Env {
             server: addr.to_string(),
             name: "test-agent".into(),
             ui_port: 0,
-            client_id: None,
+            host_id: None,
             token: None,
             enroll_key,
         };
@@ -85,45 +85,40 @@ impl Drop for Env {
     }
 }
 
-/// Only checks the report: client operations would act on the machine running the test.
+/// Only checks the report: host operations would act on the machine running the test.
 #[tokio::test]
 async fn agent_reports_its_screen() {
     let env = Env::start().await;
-    let client = env
-        .wait_for("client with a screen", async || {
-            let clients: Vec<ClientView> = env.get("/clients").await;
-            clients.into_iter().find(|c| c.online && c.screen.is_some())
+    let host = env
+        .wait_for("host with a screen", async || {
+            let hosts: Vec<HostView> = env.get("/hosts").await;
+            hosts.into_iter().find(|c| c.online && c.screen.is_some())
         })
         .await;
-    assert!(!client.screen.unwrap().can_login, "user-mode agents can't log in");
-    let res = env
-        .http
-        .post(format!("{}/clients/{}/reboot", env.base, client.id))
-        .bearer_auth(&env.token)
-        .send()
-        .await
-        .unwrap();
+    assert!(!host.screen.unwrap().can_login, "user-mode agents can't log in");
+    let res =
+        env.http.post(format!("{}/hosts/{}/reboot", env.base, host.id)).bearer_auth(&env.token).send().await.unwrap();
     assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn paired_agent_runs_command_when_timer_finishes() {
+async fn paired_agent_runs_command_when_task_finishes() {
     let env = Env::start().await;
     let marker = env.dir.join("fired");
 
     // Admin auth is enforced.
-    let res = env.http.get(format!("{}/timers", env.base)).send().await.unwrap();
+    let res = env.http.get(format!("{}/tasks", env.base)).send().await.unwrap();
     assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     // The agent shows up as pending, then gets approved.
-    let client = env
-        .wait_for("pending client", async || {
-            let clients: Vec<ClientView> = env.get("/clients").await;
-            clients.into_iter().find(|c| c.online)
+    let host = env
+        .wait_for("pending host", async || {
+            let hosts: Vec<HostView> = env.get("/hosts").await;
+            hosts.into_iter().find(|c| c.online)
         })
         .await;
-    assert_eq!(client.status, ClientStatus::Pending);
-    env.send(reqwest::Method::POST, &format!("/clients/{}/approve", client.id), json!({})).await;
+    assert_eq!(host.status, HostStatus::Pending);
+    env.send(reqwest::Method::POST, &format!("/hosts/{}/approve", host.id), json!({})).await;
 
     // Credentials were persisted for the agent.
     env.wait_for("agent token saved", async || {
@@ -132,10 +127,10 @@ async fn paired_agent_runs_command_when_timer_finishes() {
     })
     .await;
 
-    let timer: TimerDef = serde_json::from_value(
+    let task: TaskDef = serde_json::from_value(
         env.send(
             reqwest::Method::POST,
-            "/timers",
+            "/tasks",
             json!({
                 "name": "e2e",
                 "kind": { "type": "countdown", "duration_secs": 1 },
@@ -149,39 +144,38 @@ async fn paired_agent_runs_command_when_timer_finishes() {
         .await,
     )
     .unwrap();
-    env.send(reqwest::Method::PUT, &format!("/clients/{}/assignments", client.id), json!({ "timers": [timer.id] }))
-        .await;
+    env.send(reqwest::Method::PUT, &format!("/hosts/{}/assignments", host.id), json!({ "tasks": [task.id] })).await;
     // Let the assignment reach the agent before starting.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    env.send(reqwest::Method::POST, &format!("/timers/{}/start", timer.id), json!({})).await;
+    env.send(reqwest::Method::POST, &format!("/tasks/{}/start", task.id), json!({})).await;
 
     env.wait_for("command to run", async || marker.exists().then_some(())).await;
 
     let result = env
         .wait_for("action result reported", async || {
-            let clients: Vec<ClientView> = env.get("/clients").await;
-            clients.into_iter().find(|c| c.id == client.id)?.last_result
+            let hosts: Vec<HostView> = env.get("/hosts").await;
+            hosts.into_iter().find(|c| c.id == host.id)?.last_result
         })
         .await;
     assert!(result.ok, "{result:?}");
-    assert_eq!(result.timer_id, Some(timer.id));
+    assert_eq!(result.task_id, Some(task.id));
 }
 
 #[tokio::test]
 async fn unassigned_agent_does_not_run_actions() {
     let env = Env::start().await;
     let marker = env.dir.join("fired");
-    let client = env
-        .wait_for("pending client", async || {
-            let clients: Vec<ClientView> = env.get("/clients").await;
-            clients.into_iter().find(|c| c.online)
+    let host = env
+        .wait_for("pending host", async || {
+            let hosts: Vec<HostView> = env.get("/hosts").await;
+            hosts.into_iter().find(|c| c.online)
         })
         .await;
-    env.send(reqwest::Method::POST, &format!("/clients/{}/approve", client.id), json!({})).await;
-    let timer = env
+    env.send(reqwest::Method::POST, &format!("/hosts/{}/approve", host.id), json!({})).await;
+    let task = env
         .send(
             reqwest::Method::POST,
-            "/timers",
+            "/tasks",
             json!({
                 "name": "other",
                 "kind": { "type": "countdown", "duration_secs": 1 },
@@ -192,7 +186,7 @@ async fn unassigned_agent_does_not_run_actions() {
             }),
         )
         .await;
-    env.send(reqwest::Method::POST, &format!("/timers/{}/start", timer["id"].as_str().unwrap()), json!({})).await;
+    env.send(reqwest::Method::POST, &format!("/tasks/{}/start", task["id"].as_str().unwrap()), json!({})).await;
     tokio::time::sleep(Duration::from_millis(1800)).await;
     assert!(!marker.exists());
 }
@@ -204,7 +198,7 @@ async fn preconfigured_server_and_agent_need_no_manual_steps() {
         std::fs::write(dir.join("enroll_key"), "enroll-from-file\n").unwrap();
         let marker = dir.join("fired");
         let config = json!({
-            "timers": [{
+            "tasks": [{
                 "key": "e2e",
                 "name": "Declared",
                 "kind": { "type": "countdown", "duration_secs": 1 },
@@ -222,22 +216,21 @@ async fn preconfigured_server_and_agent_need_no_manual_steps() {
     .await;
     assert_eq!(env.token, "admin-from-file", "admin token comes from the file, trimmed");
 
-    let timer_id = firefight_server::config::timer_id("e2e");
-    let timers: Vec<TimerDef> = env.get("/timers").await;
-    assert!(timers.iter().any(|t| t.id == timer_id && t.name == "Declared"), "declared timer created");
+    let task_id = firefight_server::config::task_id("e2e");
+    let tasks: Vec<TaskDef> = env.get("/tasks").await;
+    assert!(tasks.iter().any(|t| t.id == task_id && t.name == "Declared"), "declared task created");
 
-    let client = env
-        .wait_for("enrolled client", async || {
-            let clients: Vec<ClientView> = env.get("/clients").await;
-            clients.into_iter().find(|c| c.online && c.status == ClientStatus::Approved)
+    let host = env
+        .wait_for("enrolled host", async || {
+            let hosts: Vec<HostView> = env.get("/hosts").await;
+            hosts.into_iter().find(|c| c.online && c.status == HostStatus::Approved)
         })
         .await;
-    assert!(client.assigned_timers.is_empty(), "the config assigns nothing; that's the deck's job");
+    assert!(host.assigned_tasks.is_empty(), "the config assigns nothing; that's the deck's job");
 
-    // Assign it as the deck would, let the assignment reach the agent, then run the timer.
-    env.send(reqwest::Method::PUT, &format!("/clients/{}/assignments", client.id), json!({ "timers": [timer_id] }))
-        .await;
+    // Assign it as the deck would, let the assignment reach the agent, then run the task.
+    env.send(reqwest::Method::PUT, &format!("/hosts/{}/assignments", host.id), json!({ "tasks": [task_id] })).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    env.send(reqwest::Method::POST, &format!("/timers/{timer_id}/start"), json!({})).await;
+    env.send(reqwest::Method::POST, &format!("/tasks/{task_id}/start"), json!({})).await;
     env.wait_for("declared command to run", async || env.dir.join("fired").exists().then_some(())).await;
 }

@@ -4,7 +4,7 @@ use std::fs::File;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use firefight_core::model::TimerId;
+use firefight_core::model::TaskId;
 use rodio::source::{SineWave, Zero};
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 use tokio::sync::oneshot;
@@ -16,7 +16,7 @@ type BoxedSource = Box<dyn Source + Send>;
 
 enum Cmd {
     Play {
-        timer_id: Option<TimerId>,
+        task_id: Option<TaskId>,
         sound: String,
         volume: f32,
         duration: Option<Duration>,
@@ -24,7 +24,7 @@ enum Cmd {
         done: oneshot::Sender<()>,
     },
     Stop {
-        timer_id: TimerId,
+        task_id: TaskId,
     },
 }
 
@@ -48,7 +48,7 @@ impl SoundPlayer {
     /// completes when the sound finishes or is stopped.
     pub async fn play(
         &self,
-        timer_id: Option<TimerId>,
+        task_id: Option<TaskId>,
         sound: String,
         volume: f32,
         duration: Option<Duration>,
@@ -56,20 +56,20 @@ impl SoundPlayer {
         let (started, started_rx) = oneshot::channel();
         let (done, done_rx) = oneshot::channel();
         self.tx
-            .send(Cmd::Play { timer_id, sound, volume, duration, started, done })
+            .send(Cmd::Play { task_id, sound, volume, duration, started, done })
             .map_err(|_| "sound thread stopped".to_string())?;
         started_rx.await.map_err(|_| "sound thread stopped".to_string())??;
         Ok(done_rx)
     }
 
-    /// Stop every sound started for `timer_id`.
-    pub fn stop(&self, timer_id: TimerId) {
-        let _ = self.tx.send(Cmd::Stop { timer_id });
+    /// Stop every sound started for `task_id`.
+    pub fn stop(&self, task_id: TaskId) {
+        let _ = self.tx.send(Cmd::Stop { task_id });
     }
 }
 
 struct Playing {
-    timer_id: Option<TimerId>,
+    task_id: Option<TaskId>,
     sink: Sink,
     done: Option<oneshot::Sender<()>>,
 }
@@ -79,7 +79,7 @@ fn sound_thread(rx: mpsc::Receiver<Cmd>) {
     let mut playing: Vec<Playing> = vec![];
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Cmd::Play { timer_id, sound, volume, duration, started, done }) => {
+            Ok(Cmd::Play { task_id, sound, volume, duration, started, done }) => {
                 let source = match load(&sound) {
                     Ok(s) => s,
                     Err(e) => {
@@ -106,10 +106,10 @@ fn sound_thread(rx: mpsc::Receiver<Cmd>) {
                     None => sink.append(source),
                 }
                 let _ = started.send(Ok(()));
-                playing.push(Playing { timer_id, sink, done: Some(done) });
+                playing.push(Playing { task_id, sink, done: Some(done) });
             }
-            Ok(Cmd::Stop { timer_id }) => {
-                for p in playing.iter().filter(|p| p.timer_id == Some(timer_id)) {
+            Ok(Cmd::Stop { task_id }) => {
+                for p in playing.iter().filter(|p| p.task_id == Some(task_id)) {
                     p.sink.stop();
                 }
             }

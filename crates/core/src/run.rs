@@ -1,10 +1,10 @@
-//! Runtime state of a timer. The server owns it; agents and the deck mirror it.
+//! Runtime state of a task. The server owns it; agents and the deck mirror it.
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::model::{RunId, TimerId};
+use crate::model::{RunId, TaskId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,10 +16,10 @@ pub enum RunState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TimerRun {
-    /// Changes every time the timer is (re)started, so agents fire each run once.
+pub struct TaskRun {
+    /// Changes every time the task is (re)started, so agents fire each run once.
     pub run_id: RunId,
-    pub timer_id: TimerId,
+    pub task_id: TaskId,
     pub state: RunState,
     /// Set while `Running`.
     pub ends_at: Option<DateTime<Utc>>,
@@ -37,7 +37,7 @@ pub struct InvalidTransition {
 
 impl std::fmt::Display for InvalidTransition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "cannot {} a timer that is {:?}", self.op, self.from)
+        write!(f, "cannot {} a task that is {:?}", self.op, self.from)
     }
 }
 
@@ -49,7 +49,7 @@ pub struct NotEnoughTime;
 
 impl std::fmt::Display for NotEnoughTime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "timer does not have that much time left")
+        write!(f, "task does not have that much time left")
     }
 }
 
@@ -61,16 +61,9 @@ fn ms(d: Duration) -> u64 {
     d.num_milliseconds().max(0) as u64
 }
 
-impl TimerRun {
-    pub fn idle(timer_id: TimerId, total_ms: u64) -> Self {
-        Self {
-            run_id: Uuid::new_v4(),
-            timer_id,
-            state: RunState::Idle,
-            ends_at: None,
-            remaining_ms: total_ms,
-            total_ms,
-        }
+impl TaskRun {
+    pub fn idle(task_id: TaskId, total_ms: u64) -> Self {
+        Self { run_id: Uuid::new_v4(), task_id, state: RunState::Idle, ends_at: None, remaining_ms: total_ms, total_ms }
     }
 
     fn err(&self, op: &'static str) -> InvalidTransition {
@@ -101,7 +94,7 @@ impl TimerRun {
         Ok(())
     }
 
-    /// Start a new run that ends at a fixed instant (used for `AtTime` timers).
+    /// Start a new run that ends at a fixed instant (used for `AtTime` tasks).
     pub fn arm(&mut self, ends_at: DateTime<Utc>, now: DateTime<Utc>) {
         self.run_id = Uuid::new_v4();
         self.state = RunState::Running;
@@ -120,7 +113,7 @@ impl TimerRun {
         Ok(())
     }
 
-    /// Add time. On a firing timer this snoozes: it becomes a new run ending `add_ms` from now.
+    /// Add time. On a firing task this snoozes: it becomes a new run ending `add_ms` from now.
     pub fn add(&mut self, add_ms: u64, now: DateTime<Utc>) {
         let add = Duration::milliseconds(add_ms as i64);
         match self.state {
@@ -143,7 +136,7 @@ impl TimerRun {
     }
 
     /// Take time off, keeping the same run. Refused unless some time would be left, so that
-    /// shortening a timer never sets off its actions.
+    /// shortening a task never sets off its actions.
     pub fn subtract(&mut self, sub_ms: u64, now: DateTime<Utc>) -> std::result::Result<(), NotEnoughTime> {
         // A firing run has no time left.
         if self.remaining_at(now) <= sub_ms {
@@ -209,8 +202,8 @@ mod tests {
         Utc.timestamp_opt(1_800_000_000 + secs, 0).unwrap()
     }
 
-    fn run() -> TimerRun {
-        TimerRun::idle(Uuid::new_v4(), 60_000)
+    fn run() -> TaskRun {
+        TaskRun::idle(Uuid::new_v4(), 60_000)
     }
 
     #[test]
@@ -265,7 +258,7 @@ mod tests {
 
     #[test]
     fn subtract_shortens_idle_running_and_paused() {
-        let mut r = TimerRun::idle(Uuid::new_v4(), 300_000);
+        let mut r = TaskRun::idle(Uuid::new_v4(), 300_000);
         r.subtract(60_000, t(0)).unwrap();
         assert_eq!((r.state, r.remaining_ms, r.total_ms), (RunState::Idle, 240_000, 240_000));
 

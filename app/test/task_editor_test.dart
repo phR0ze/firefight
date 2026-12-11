@@ -1,16 +1,16 @@
-import 'package:firefight/deck/timer_editor.dart';
+import 'package:firefight/deck/task_editor.dart';
 import 'package:firefight/models.dart';
 import 'package:firefight/theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  Future<Future<TimerDef?> Function()> open(
+  Future<Future<TaskDef?> Function()> open(
     WidgetTester tester, {
-    TimerDef? initial,
+    TaskDef? initial,
     Size size = const Size(1280, 820),
   }) async {
-    TimerDef? result;
+    TaskDef? result;
     var closed = false;
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -23,9 +23,9 @@ void main() {
             body: Center(
               child: FilledButton(
                 onPressed: () async {
-                  result = await showDialog<TimerDef>(
+                  result = await showDialog<TaskDef>(
                     context: context,
-                    builder: (_) => TimerEditor(initial: initial, clients: const [], onTestRun: (_, _) async {}),
+                    builder: (_) => TaskEditor(initial: initial, hosts: const [], onTestRun: (_, _) async {}),
                   );
                   closed = true;
                 },
@@ -58,7 +58,7 @@ void main() {
     await tester.tap(find.text('+ Command'));
     await tester.pump();
     await tester.enterText(find.widgetWithText(TextFormField, '').last, 'loginctl lock-session');
-    await tester.tap(find.text('Save timer'));
+    await tester.tap(find.text('Save task'));
     await tester.pumpAndSettle();
 
     final def = (await result())!;
@@ -85,7 +85,7 @@ void main() {
       await tester.pump();
     }
     expect(find.text('Lock screen', skipOffstage: false), findsOneWidget);
-    await tester.tap(find.text('Save timer'));
+    await tester.tap(find.text('Save task'));
     await tester.pumpAndSettle();
 
     final def = (await result())!;
@@ -116,7 +116,7 @@ void main() {
     await tester.pump();
     expect(find.text('Plays once'), findsOneWidget);
 
-    await tester.tap(find.text('Save timer'));
+    await tester.tap(find.text('Save task'));
     await tester.pumpAndSettle();
     expect(((await result())!.actions.single.kind as SoundAction).durationSecs, isNull);
   });
@@ -127,14 +127,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('+ Command'));
     await tester.pump();
-    await tester.tap(find.text('Save timer'));
+    await tester.tap(find.text('Save task'));
     await tester.pump();
-    expect(find.text('Give the timer a name.'), findsOneWidget);
-    expect(find.text('Save timer'), findsOneWidget, reason: 'dialog stays open');
+    expect(find.text('Give the task a name.'), findsOneWidget);
+    expect(find.text('Save task'), findsOneWidget, reason: 'dialog stays open');
   });
 
-  testWidgets('edits an at-time timer with specific days', (tester) async {
-    final initial = TimerDef(
+  testWidgets('edits an at-time task with specific days', (tester) async {
+    final initial = TaskDef(
       id: 'x',
       name: 'Shutdown',
       kind: const AtTime((hour: 22, minute: 30), RepeatDays({Weekday.fri})),
@@ -142,7 +142,7 @@ void main() {
     final result = await open(tester, initial: initial);
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    expect(find.text('Edit timer'), findsOneWidget);
+    expect(find.text('Edit task'), findsOneWidget);
     expect(find.text('22'), findsOneWidget);
     expect(find.text('30'), findsOneWidget);
     await tester.tap(find.text('Mon'));
@@ -156,7 +156,7 @@ void main() {
     );
     await tester.tap(focus);
     await tester.pump();
-    await tester.tap(find.text('Save timer'));
+    await tester.tap(find.text('Save task'));
     await tester.pumpAndSettle();
     final def = (await result())!;
     expect(def.id, 'x');
@@ -199,14 +199,14 @@ void main() {
     expect(tester.takeException(), isNull, reason: 'no overflow at phone width');
     expect(find.text('1 · When'), findsOneWidget);
     expect(find.text('2 · Then do'), findsOneWidget);
-    expect(find.text('Save timer'), findsNothing, reason: 'save lives in the app bar');
+    expect(find.text('Save task'), findsNothing, reason: 'save lives in the app bar');
 
     // Saving without a name shows the error above the tabs.
     await tester.tap(find.text('Save'));
     await tester.pump();
-    expect(find.text('Give the timer a name.'), findsOneWidget);
+    expect(find.text('Give the task a name.'), findsOneWidget);
 
-    await tester.enterText(find.byType(TextField).first, 'Phone timer');
+    await tester.enterText(find.byType(TextField).first, 'Phone task');
     await tester.tap(find.text('2 · Then do'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('+ Sound'));
@@ -219,7 +219,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final def = (await result())!;
-    expect(def.name, 'Phone timer');
+    expect(def.name, 'Phone task');
     expect(def.actions.map((a) => a.kind.runtimeType), [SoundAction, CommandAction]);
   });
 

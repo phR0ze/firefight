@@ -1,4 +1,4 @@
-# systemd user unit for the firefight agent (one per client machine).
+# systemd user unit for the firefight agent (one per host machine).
 # Runs inside the graphical session so sound and session commands
 # (e.g. `loginctl lock-session`) work.
 #

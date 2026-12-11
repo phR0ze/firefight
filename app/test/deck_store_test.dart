@@ -1,6 +1,6 @@
 import 'package:firefight/api/admin_api.dart';
 import 'package:firefight/api/stores.dart';
-import 'package:firefight/deck/client_card.dart';
+import 'package:firefight/deck/host_card.dart';
 import 'package:firefight/models.dart';
 import 'package:firefight/theme.dart';
 import 'package:http/http.dart' as http;
@@ -8,9 +8,9 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Map<String, dynamic> run(String timerId, String state, {String runId = 'r', int remainingMs = 60000}) => {
+Map<String, dynamic> run(String taskId, String state, {String runId = 'r', int remainingMs = 60000}) => {
   'run_id': runId,
-  'timer_id': timerId,
+  'task_id': taskId,
   'state': state,
   'ends_at': null,
   'remaining_ms': remainingMs,
@@ -18,51 +18,51 @@ Map<String, dynamic> run(String timerId, String state, {String runId = 'r', int 
 };
 
 void main() {
-  test('clients follow their own run when they have one, else the shared run', () {
+  test('hosts follow their own run when they have one, else the shared run', () {
     final store = DeckStore(server: 'unused:1', token: 't');
     addTearDown(store.dispose);
     store.onEvent({
       'type': 'snapshot',
-      'timers': <dynamic>[],
+      'tasks': <dynamic>[],
       'runs': [run('t', 'idle')],
-      'client_runs': [
-        {'client_id': 'a', 'run': run('t', 'paused', runId: 'ra')},
+      'host_runs': [
+        {'host_id': 'a', 'run': run('t', 'paused', runId: 'ra')},
       ],
-      'clients': <dynamic>[],
+      'hosts': <dynamic>[],
     });
     expect(store.runFor('a', 't')?.state, RunState.paused);
     expect(store.runFor('b', 't')?.state, RunState.idle);
     expect(store.separateCount('t'), 1);
 
-    store.onEvent({'type': 'client_run_update', 'client_id': 'b', 'run': run('t', 'running', runId: 'rb')});
+    store.onEvent({'type': 'host_run_update', 'host_id': 'b', 'run': run('t', 'running', runId: 'rb')});
     expect(store.runFor('b', 't')?.state, RunState.running);
     expect(store.separateCount('t'), 2);
 
-    store.onEvent({'type': 'client_run_removed', 'client_id': 'a', 'timer_id': 't'});
+    store.onEvent({'type': 'host_run_removed', 'host_id': 'a', 'task_id': 't'});
     expect(store.runFor('a', 't')?.state, RunState.idle);
-    expect(store.clientRuns.containsKey('a'), isFalse);
+    expect(store.hostRuns.containsKey('a'), isFalse);
 
-    store.onEvent({'type': 'client_deleted', 'id': 'b'});
+    store.onEvent({'type': 'host_deleted', 'id': 'b'});
     expect(store.separateCount('t'), 0);
   });
 
-  testWidgets("a client's own running timers can be paused and reset from its card", (tester) async {
+  testWidgets("a host's own running tasks can be paused and reset from its card", (tester) async {
     final store = DeckStore(server: 'unused:1', token: 't');
     addTearDown(store.dispose);
     store.onEvent({
       'type': 'snapshot',
-      'timers': [TimerDef(id: 't', name: 'Alpha', kind: const Countdown(Duration(minutes: 1))).toJson()],
+      'tasks': [TaskDef(id: 't', name: 'Alpha', kind: const Countdown(Duration(minutes: 1))).toJson()],
       'runs': [run('t', 'idle')],
-      'client_runs': [
+      'host_runs': [
         {
-          'client_id': 'a',
+          'host_id': 'a',
           'run': {
             ...run('t', 'running', runId: 'ra'),
             'ends_at': DateTime.now().toUtc().add(const Duration(minutes: 1)).toIso8601String(),
           },
         },
       ],
-      'clients': [
+      'hosts': [
         {
           'id': 'a',
           'name': 'A',
@@ -70,7 +70,7 @@ void main() {
           'status': 'approved',
           'online': true,
           'last_seen': null,
-          'assigned_timers': ['t'],
+          'assigned_tasks': ['t'],
           'last_result': null,
         },
       ],
@@ -79,7 +79,7 @@ void main() {
       MaterialApp(
         theme: buildTheme(),
         home: Scaffold(
-          body: ClientsPanel(
+          body: HostsPanel(
             store: store,
             api: AdminApi(server: 'unused:1', token: 't'),
           ),
@@ -88,32 +88,32 @@ void main() {
     );
     IconButton button(String tooltip) =>
         tester.widget<IconButton>(find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton)).first);
-    expect(find.byTooltip("Start this client's timers"), findsNothing, reason: 'play turned into pause');
-    expect(button("Pause this client's timers").onPressed, isNotNull);
-    expect(button("Reset this client's timers").onPressed, isNotNull);
+    expect(find.byTooltip("Start this host's tasks"), findsNothing, reason: 'play turned into pause');
+    expect(button("Pause this host's tasks").onPressed, isNotNull);
+    expect(button("Reset this host's tasks").onPressed, isNotNull);
   });
 
-  testWidgets("a client's card toggles log in/out and lock/unlock with its screen", (tester) async {
+  testWidgets("a host's card toggles log in/out and lock/unlock with its screen", (tester) async {
     final store = DeckStore(server: 'unused:1', token: 't');
     addTearDown(store.dispose);
-    Map<String, dynamic> client({Map<String, dynamic>? screen, bool online = true}) => {
+    Map<String, dynamic> host({Map<String, dynamic>? screen, bool online = true}) => {
       'id': 'a',
       'name': 'A',
       'hostname': 'host',
       'status': 'approved',
       'online': online,
       'last_seen': null,
-      'assigned_timers': <dynamic>[],
+      'assigned_tasks': <dynamic>[],
       'last_result': null,
       'screen': screen,
     };
     store.onEvent({
       'type': 'snapshot',
-      'timers': <dynamic>[],
+      'tasks': <dynamic>[],
       'runs': <dynamic>[],
-      'client_runs': <dynamic>[],
-      'clients': [
-        client(screen: {'logged_in': false, 'locked': false, 'can_login': true}),
+      'host_runs': <dynamic>[],
+      'hosts': [
+        host(screen: {'logged_in': false, 'locked': false, 'can_login': true}),
       ],
     });
     // Rebuilt by hand: the store only notifies listeners for events from its socket.
@@ -121,7 +121,7 @@ void main() {
       MaterialApp(
         theme: buildTheme(),
         home: Scaffold(
-          body: ClientsPanel(
+          body: HostsPanel(
             store: store,
             api: AdminApi(server: 'unused:1', token: 't'),
           ),
@@ -131,26 +131,26 @@ void main() {
     await show();
     IconButton button(String tooltip) =>
         tester.widget<IconButton>(find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton)).first);
-    expect(button("Start this client's timers").onPressed, isNull, reason: 'no timers');
+    expect(button("Start this host's tasks").onPressed, isNull, reason: 'no tasks');
     expect(button('Log in').onPressed, isNotNull);
     expect(button('Lock the screen').onPressed, isNull, reason: 'nobody to lock');
     expect(find.byTooltip('Hold to shut down'), findsOneWidget);
 
-    void update(Map<String, dynamic> c) => store.onEvent({'type': 'client_updated', 'client': c});
-    update(client(screen: {'logged_in': true, 'locked': true, 'can_login': true}));
+    void update(Map<String, dynamic> c) => store.onEvent({'type': 'host_updated', 'host': c});
+    update(host(screen: {'logged_in': true, 'locked': true, 'can_login': true}));
     await show();
     expect(find.byTooltip('Log in'), findsNothing);
     expect(button('Log out').onPressed, isNotNull);
     expect(button('Unlock the screen').onPressed, isNotNull);
 
-    update(client(online: false));
+    update(host(online: false));
     await show();
     expect(button('Log in').onPressed, isNull);
     expect(button('Lock the screen').onPressed, isNull);
     expect(find.byTooltip('Shut down'), findsOneWidget, reason: 'disabled, so no hold hint');
   });
 
-  testWidgets('shutting a client down takes a hold, not a tap', (tester) async {
+  testWidgets('shutting a host down takes a hold, not a tap', (tester) async {
     final sent = <String>[];
     final api = AdminApi(
       server: 'unused:1',
@@ -164,10 +164,10 @@ void main() {
     addTearDown(store.dispose);
     store.onEvent({
       'type': 'snapshot',
-      'timers': <dynamic>[],
+      'tasks': <dynamic>[],
       'runs': <dynamic>[],
-      'client_runs': <dynamic>[],
-      'clients': [
+      'host_runs': <dynamic>[],
+      'hosts': [
         {
           'id': 'a',
           'name': 'A',
@@ -175,7 +175,7 @@ void main() {
           'status': 'approved',
           'online': true,
           'last_seen': null,
-          'assigned_timers': <dynamic>[],
+          'assigned_tasks': <dynamic>[],
           'last_result': null,
           'screen': {'logged_in': true, 'locked': false, 'can_login': true},
         },
@@ -185,7 +185,7 @@ void main() {
       MaterialApp(
         theme: buildTheme(),
         home: Scaffold(
-          body: ClientsPanel(store: store, api: api),
+          body: HostsPanel(store: store, api: api),
         ),
       ),
     );
@@ -210,19 +210,19 @@ void main() {
     await tester.pump(holdToShutDown * 0.5);
     await hold.up();
     await tester.pump(const Duration(seconds: 2));
-    expect(sent, ['POST /api/admin/clients/a/shutdown']);
+    expect(sent, ['POST /api/admin/hosts/a/shutdown']);
   });
 
-  testWidgets("a timer chip opens a panel to adjust the client's run", (tester) async {
+  testWidgets("a task chip opens a panel to adjust the host's run", (tester) async {
     final store = DeckStore(server: 'unused:1', token: 't');
     addTearDown(store.dispose);
     store.onEvent({
       'type': 'snapshot',
-      'timers': [
-        TimerDef(id: 'f', name: 'Firing', kind: const Countdown(Duration(minutes: 1))).toJson(),
-        TimerDef(id: 'i', name: 'Idle', kind: const Countdown(Duration(minutes: 1))).toJson(),
-        TimerDef(id: 'l', name: 'Long', kind: const Countdown(Duration(minutes: 3))).toJson(),
-        TimerDef(id: 's', name: 'Sched', kind: const AtTime((hour: 9, minute: 0), RepeatDaily())).toJson(),
+      'tasks': [
+        TaskDef(id: 'f', name: 'Firing', kind: const Countdown(Duration(minutes: 1))).toJson(),
+        TaskDef(id: 'i', name: 'Idle', kind: const Countdown(Duration(minutes: 1))).toJson(),
+        TaskDef(id: 'l', name: 'Long', kind: const Countdown(Duration(minutes: 3))).toJson(),
+        TaskDef(id: 's', name: 'Sched', kind: const AtTime((hour: 9, minute: 0), RepeatDaily())).toJson(),
       ],
       'runs': [
         run('f', 'idle'),
@@ -230,12 +230,12 @@ void main() {
         run('l', 'idle', remainingMs: 180000),
         run('s', 'idle', remainingMs: 0),
       ],
-      // Only this client's own copies are firing and shortened.
-      'client_runs': [
-        {'client_id': 'a', 'run': run('f', 'firing', runId: 'rf', remainingMs: 0)},
-        {'client_id': 'a', 'run': run('l', 'idle', runId: 'rl', remainingMs: 120000)},
+      // Only this host's own copies are firing and shortened.
+      'host_runs': [
+        {'host_id': 'a', 'run': run('f', 'firing', runId: 'rf', remainingMs: 0)},
+        {'host_id': 'a', 'run': run('l', 'idle', runId: 'rl', remainingMs: 120000)},
       ],
-      'clients': [
+      'hosts': [
         {
           'id': 'a',
           'name': 'A',
@@ -243,7 +243,7 @@ void main() {
           'status': 'approved',
           'online': true,
           'last_seen': null,
-          'assigned_timers': ['f', 'i', 'l', 's'],
+          'assigned_tasks': ['f', 'i', 'l', 's'],
           'last_result': null,
         },
       ],
@@ -252,7 +252,7 @@ void main() {
       MaterialApp(
         theme: buildTheme(),
         home: Scaffold(
-          body: ClientsPanel(
+          body: HostsPanel(
             store: store,
             api: AdminApi(server: 'unused:1', token: 't'),
           ),
@@ -281,7 +281,7 @@ void main() {
     expect(enabled('+5m'), isTrue);
     expect(enabled('−1m'), isFalse);
     expect(enabled('Dismiss'), isTrue);
-    expect(timeBox, findsNothing, reason: 'a firing timer is snoozed, not set');
+    expect(timeBox, findsNothing, reason: 'a firing task is snoozed, not set');
     await close();
 
     await open('Idle');
@@ -319,21 +319,21 @@ void main() {
 
     await open('Sched');
     expect(enabled('Reset'), isFalse);
-    expect(enabled('+1m'), isFalse, reason: 'scheduled timers only snooze while firing');
+    expect(enabled('+1m'), isFalse, reason: 'scheduled tasks only snooze while firing');
     expect(enabled('−1m'), isFalse);
     expect(enabled('Arm'), isTrue);
     expect(timeBox, findsNothing);
     await close();
   });
 
-  test('snapshot from a server without per-client runs', () {
+  test('snapshot from a server without per-host runs', () {
     final store = DeckStore(server: 'unused:1', token: 't');
     addTearDown(store.dispose);
     store.onEvent({
       'type': 'snapshot',
-      'timers': <dynamic>[],
+      'tasks': <dynamic>[],
       'runs': [run('t', 'running')],
-      'clients': <dynamic>[],
+      'hosts': <dynamic>[],
     });
     expect(store.runFor('a', 't')?.state, RunState.running);
   });

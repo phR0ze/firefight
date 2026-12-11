@@ -7,7 +7,7 @@ enum AppMode { server, client }
 
 /// Persisted app settings: `$XDG_CONFIG_HOME/firefight/app.json` on Linux, the
 /// app-private support directory on Android. Only connection details live here;
-/// timers and clients are always read from the server.
+/// tasks and hosts are always read from the server.
 class AppSettings {
   AppSettings({this.mode, this.server = 'localhost:7878', this.adminToken, this.agentPort = 7879});
 

@@ -2,7 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:material_ui/material_ui.dart';
 
-import 'client/client_page.dart';
+import 'client/host_page.dart';
 import 'client/tray.dart';
 import 'deck/deck_page.dart';
 import 'settings.dart';
@@ -77,7 +77,7 @@ class _FirefightAppState extends State<FirefightApp> {
                 token: settings.adminToken!,
                 onSettings: _openSettings,
               ),
-              AppMode.client => ClientPage(
+              AppMode.client => HostPage(
                 key: ValueKey(generation),
                 agentPort: settings.agentPort,
                 onFiring: widget.tray?.show,

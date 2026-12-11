@@ -46,8 +46,8 @@ class _TickingState extends State<Ticking> with SingleTickerProviderStateMixin {
 }
 
 /// Circular progress ring with the remaining time in the middle.
-class TimerRing extends StatelessWidget {
-  const TimerRing({super.key, required this.fraction, required this.color, required this.label, this.size = 96});
+class TaskRing extends StatelessWidget {
+  const TaskRing({super.key, required this.fraction, required this.color, required this.label, this.size = 96});
   final double fraction;
   final Color color;
   final String label;
@@ -121,7 +121,7 @@ class StatusPill extends StatelessWidget {
 /// One line of the "ON FINISH" list, e.g. "♪ Gong · 10s".
 class ActionLine extends StatelessWidget {
   const ActionLine(this.action, {super.key});
-  final TimerAction action;
+  final TaskAction action;
 
   @override
   Widget build(BuildContext context) {
@@ -154,9 +154,9 @@ class ActionLine extends StatelessWidget {
   }
 }
 
-/// The timer card from the control deck mockup. [footer] holds the buttons.
-class TimerCard extends StatelessWidget {
-  const TimerCard({
+/// The task card from the control deck mockup. [footer] holds the buttons.
+class TaskCard extends StatelessWidget {
+  const TaskCard({
     super.key,
     required this.def,
     required this.run,
@@ -166,8 +166,8 @@ class TimerCard extends StatelessWidget {
     this.ringSize = 96,
   });
 
-  final TimerDef def;
-  final TimerRun? run;
+  final TaskDef def;
+  final TaskRun? run;
   final DateTime Function() serverNow;
   final Widget? footer;
   final Widget? trailing;
@@ -220,7 +220,7 @@ class TimerCard extends StatelessWidget {
                   final now = serverNow();
                   final r = run;
                   final remaining = r?.remainingAt(now) ?? Duration.zero;
-                  return TimerRing(
+                  return TaskRing(
                     size: ringSize,
                     fraction: r?.fractionAt(now) ?? 0,
                     color: ringColor(state),

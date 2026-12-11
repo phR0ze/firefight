@@ -1,4 +1,4 @@
-# systemd system unit for the firefight agent in system mode (one per client machine).
+# systemd system unit for the firefight agent in system mode (one per host machine).
 # Runs from boot as root, so the machine shows up in the control deck whether or not
 # anyone is logged in. It follows the desktop session on the screen: the client display,
 # commands and sounds run inside that session as its user, and are skipped while nobody

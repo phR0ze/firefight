@@ -42,7 +42,7 @@ class ClientTray {
     return t;
   }
 
-  /// Bring the window back to the front, e.g. from the tray or when a timer starts firing.
+  /// Bring the window back to the front, e.g. from the tray or when a task starts firing.
   void show() {
     _window.show();
     _window.focus();

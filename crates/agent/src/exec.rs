@@ -1,11 +1,11 @@
-//! Executes a timer's actions on this machine and reports the results.
+//! Executes a task's actions on this machine and reports the results.
 
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use firefight_core::model::{Action, ActionKind, ActionMode, ActionResult, ClientOp, RunId, ScreenState, TimerId};
+use firefight_core::model::{Action, ActionKind, ActionMode, ActionResult, HostOp, RunId, ScreenState, TaskId};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -53,11 +53,11 @@ impl Runner {
         }
     }
 
-    /// Silence the sounds started for `timer_id`. In system mode they play in a helper process,
+    /// Silence the sounds started for `task_id`. In system mode they play in a helper process,
     /// which dies with its aborted action.
-    pub fn stop(&self, timer_id: TimerId) {
+    pub fn stop(&self, task_id: TaskId) {
         if let Runner::User { sound, .. } = self {
-            sound.stop(timer_id);
+            sound.stop(task_id);
         }
     }
 
@@ -74,7 +74,7 @@ impl Runner {
 }
 
 pub struct Ctx {
-    pub timer_id: Option<TimerId>,
+    pub task_id: Option<TaskId>,
     pub run_id: Option<RunId>,
     pub runner: Runner,
     pub results: mpsc::UnboundedSender<ActionResult>,
@@ -120,7 +120,7 @@ pub async fn execute(actions: Vec<Action>, ctx: Ctx) {
 async fn run_action(action: Action, ctx: &Ctx) {
     let report = |ok: bool, exit_code: Option<i32>, message: String| {
         let _ = ctx.results.send(ActionResult {
-            timer_id: ctx.timer_id,
+            task_id: ctx.task_id,
             run_id: ctx.run_id,
             action_id: action.id,
             ok,
@@ -145,7 +145,7 @@ async fn run_action(action: Action, ctx: &Ctx) {
         ActionKind::Sound { sound, volume, duration_secs } => match &ctx.runner {
             Runner::User { sound: player, .. } => {
                 let duration = duration_secs.map(|s| Duration::from_secs(s.into()));
-                match player.play(ctx.timer_id, sound.clone(), *volume, duration).await {
+                match player.play(ctx.task_id, sound.clone(), *volume, duration).await {
                     Ok(done) => {
                         report(true, None, format!("playing {sound}"));
                         let _ = done.await;
@@ -179,9 +179,9 @@ async fn run_action(action: Action, ctx: &Ctx) {
         }
         ActionKind::Logout | ActionKind::Lock | ActionKind::Shutdown => {
             let op = match action.kind {
-                ActionKind::Logout => ClientOp::Logout,
-                ActionKind::Lock => ClientOp::Lock,
-                _ => ClientOp::Shutdown,
+                ActionKind::Logout => HostOp::Logout,
+                ActionKind::Lock => HostOp::Lock,
+                _ => HostOp::Shutdown,
             };
             let (ok, code, msg) = run_op(op, &ctx.runner).await;
             report(ok, code, msg)
@@ -198,7 +198,7 @@ async fn run_action(action: Action, ctx: &Ctx) {
     }
 }
 
-/// How an action or client operation went: whether it worked, the exit code, and a message.
+/// How an action or host operation went: whether it worked, the exit code, and a message.
 type Outcome = (bool, Option<i32>, String);
 
 fn outcome(ran: Result<(Option<i32>, String), String>) -> Outcome {
@@ -224,14 +224,14 @@ async fn login(runner: &Runner) -> Outcome {
     outcome(run_command(sh).await)
 }
 
-/// Carry out a client operation from the control deck. How it went is reported as an action
-/// result with no timer and a nil action id, with a message that says what was done.
-pub async fn client_op(op: ClientOp, runner: Runner, results: mpsc::UnboundedSender<ActionResult>) {
+/// Carry out a host operation from the control deck. How it went is reported as an action
+/// result with no task and a nil action id, with a message that says what was done.
+pub async fn host_op(op: HostOp, runner: Runner, results: mpsc::UnboundedSender<ActionResult>) {
     tracing::info!("{} requested from the control deck", op.name());
     let (ok, exit_code, message) = run_op(op, &runner).await;
     let message = if ok { message } else { format!("{} failed: {message}", op.name()) };
     let _ = results.send(ActionResult {
-        timer_id: None,
+        task_id: None,
         run_id: None,
         action_id: Uuid::nil(),
         ok,
@@ -241,26 +241,26 @@ pub async fn client_op(op: ClientOp, runner: Runner, results: mpsc::UnboundedSen
     });
 }
 
-/// Log in, log out, lock, unlock or shut down, for the deck's buttons and the matching timer
+/// Log in, log out, lock, unlock or shut down, for the deck's buttons and the matching task
 /// actions. Session operations act on the session on the screen.
-async fn run_op(op: ClientOp, runner: &Runner) -> Outcome {
+async fn run_op(op: HostOp, runner: &Runner) -> Outcome {
     let session = runner.sessions().borrow().clone();
     match (op, session) {
-        (ClientOp::Login, _) => match login(runner).await {
+        (HostOp::Login, _) => match login(runner).await {
             // Ran the login command, rather than finding someone already logged in.
             (true, Some(code), _) => (true, Some(code), "logged in".into()),
             other => other,
         },
-        (ClientOp::Shutdown, _) => {
+        (HostOp::Shutdown, _) => {
             let mut cmd = Command::new("systemctl");
             cmd.arg("poweroff");
             done(outcome(run_command(cmd).await), "shutting down")
         }
-        (ClientOp::Logout | ClientOp::Lock | ClientOp::Unlock, None) => (false, None, "nobody is logged in".into()),
-        (ClientOp::Logout | ClientOp::Lock | ClientOp::Unlock, Some(s)) => {
+        (HostOp::Logout | HostOp::Lock | HostOp::Unlock, None) => (false, None, "nobody is logged in".into()),
+        (HostOp::Logout | HostOp::Lock | HostOp::Unlock, Some(s)) => {
             let (verb, did) = match op {
-                ClientOp::Logout => ("terminate-session", "logged out"),
-                ClientOp::Lock => ("lock-session", "locked the screen"),
+                HostOp::Logout => ("terminate-session", "logged out"),
+                HostOp::Lock => ("lock-session", "locked the screen"),
                 _ => ("unlock-session", "unlocked the screen"),
             };
             let mut cmd = Command::new("loginctl");
@@ -377,7 +377,7 @@ mod tests {
 
     async fn run(actions: Vec<Action>) -> Vec<ActionResult> {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let ctx = Ctx { timer_id: None, run_id: None, runner: user_runner(), results: tx };
+        let ctx = Ctx { task_id: None, run_id: None, runner: user_runner(), results: tx };
         execute(actions, ctx).await;
         let mut out = vec![];
         while let Ok(r) = rx.try_recv() {
@@ -415,13 +415,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("firefight-exec-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let (bg, next) = (dir.join("bg"), dir.join("next"));
-        let task = tokio::spawn(run(vec![
+        let job = tokio::spawn(run(vec![
             // The subshell outlives `sh` unless its whole process group is killed.
             cmd(&format!("(sleep 0.3; touch {}) & wait", bg.display()), ActionMode::Parallel),
             cmd(&format!("touch {}", next.display()), ActionMode::AfterPrevious),
         ]));
         tokio::time::sleep(Duration::from_millis(100)).await;
-        task.abort();
+        job.abort();
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(!bg.exists(), "running command killed");
         assert!(!next.exists(), "later actions never start");

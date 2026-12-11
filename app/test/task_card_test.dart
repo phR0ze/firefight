@@ -1,34 +1,34 @@
 import 'package:firefight/models.dart';
 import 'package:firefight/theme.dart';
-import 'package:firefight/widgets/timer_card.dart';
+import 'package:firefight/widgets/task_card.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   final now = DateTime.utc(2026, 11, 9, 12);
-  final def = TimerDef(
+  final def = TaskDef(
     id: 't',
     name: 'Tea steep',
     kind: const Countdown(Duration(minutes: 4)),
-    actions: [TimerAction(kind: const SoundAction(sound: 'chime', durationSecs: null))],
+    actions: [TaskAction(kind: const SoundAction(sound: 'chime', durationSecs: null))],
   );
 
-  TimerRun run(RunState state, {Duration? left}) => TimerRun(
+  TaskRun run(RunState state, {Duration? left}) => TaskRun(
     runId: 'r',
-    timerId: 't',
+    taskId: 't',
     state: state,
     endsAt: state == RunState.running ? now.add(left!) : null,
     remainingMs: state == RunState.firing ? 0 : (left ?? const Duration(minutes: 4)).inMilliseconds,
     totalMs: 240000,
   );
 
-  Future<void> pump(WidgetTester tester, TimerRun r) => tester.pumpWidget(
+  Future<void> pump(WidgetTester tester, TaskRun r) => tester.pumpWidget(
     MaterialApp(
       theme: buildTheme(),
       home: Scaffold(
         body: SizedBox(
           width: 380,
-          child: TimerCard(def: def, run: r, serverNow: () => now),
+          child: TaskCard(def: def, run: r, serverNow: () => now),
         ),
       ),
     ),

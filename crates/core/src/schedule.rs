@@ -1,10 +1,10 @@
-//! Wall-clock schedule math for `AtTime` timers.
+//! Wall-clock schedule math for `AtTime` tasks.
 
 use chrono::{DateTime, Datelike, Days, NaiveTime, TimeZone};
 
 use crate::model::Repeat;
 
-/// Next instant strictly after `now` at which an `AtTime` timer should fire.
+/// Next instant strictly after `now` at which an `AtTime` task should fire.
 ///
 /// Days whose local time does not exist (DST gap) are skipped. Returns `None`
 /// only if no matching day exists within the next 8 days (e.g. empty `Days`).

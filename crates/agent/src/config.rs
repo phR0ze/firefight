@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use firefight_core::DEFAULT_AGENT_UI_PORT;
-use firefight_core::model::ClientId;
+use firefight_core::model::HostId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,8 +19,9 @@ pub struct AgentConfig {
     #[serde(default = "default_ui_port")]
     pub ui_port: u16,
     /// Assigned by the server on first connection.
-    pub client_id: Option<ClientId>,
-    /// Issued by the server once the client is approved.
+    #[serde(alias = "client_id")]
+    pub host_id: Option<HostId>,
+    /// Issued by the server once the host is approved.
     pub token: Option<String>,
     /// Shared enrollment key from `--enroll-key-file`; never written to the config file.
     #[serde(skip)]
@@ -94,7 +95,7 @@ mod tests {
             server: server.into(),
             name: "n".into(),
             ui_port: 1,
-            client_id: None,
+            host_id: None,
             token: None,
             enroll_key: None,
         }

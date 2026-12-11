@@ -1,33 +1,33 @@
-//! Declarative server config (`--config`): timers managed from outside the control deck, e.g. by
-//! a NixOS module. Which clients get them is still decided in the deck.
+//! Declarative server config (`--config`): tasks managed from outside the control deck, e.g. by
+//! a NixOS module. Which hosts get them is still decided in the deck.
 //!
-//! Declared timers are identified by a stable `key` rather than a UUID; the timer id is derived
-//! from it, so the same key always maps to the same timer across restarts and machines.
+//! Declared tasks are identified by a stable `key` rather than a UUID; the task id is derived
+//! from it, so the same key always maps to the same task across restarts and machines.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use firefight_core::model::{Action, ActionKind, ActionMode, TimerDef, TimerId, TimerKind, default_focus_on_fire};
+use firefight_core::model::{Action, ActionKind, ActionMode, TaskDef, TaskId, TaskKind, default_focus_on_fire};
 use serde::Deserialize;
 use uuid::Uuid;
 
-/// Namespace for deriving timer ids from config keys. Fixed forever: changing it would orphan
-/// every declared timer.
-const TIMER_NAMESPACE: Uuid = Uuid::from_u128(0x6a1f_0c2e_93d4_4b8e_9f21_5c7a_d0e4_b3f6);
+/// Namespace for deriving task ids from config keys. Fixed forever: changing it would orphan
+/// every declared task.
+const TASK_NAMESPACE: Uuid = Uuid::from_u128(0x6a1f_0c2e_93d4_4b8e_9f21_5c7a_d0e4_b3f6);
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeclaredConfig {
-    #[serde(default)]
-    pub timers: Vec<DeclaredTimer>,
+    #[serde(default, alias = "timers")]
+    pub tasks: Vec<DeclaredTask>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DeclaredTimer {
+pub struct DeclaredTask {
     pub key: String,
     pub name: String,
-    pub kind: TimerKind,
+    pub kind: TaskKind,
     #[serde(default)]
     pub actions: Vec<DeclaredAction>,
     #[serde(default = "default_focus_on_fire")]
@@ -42,14 +42,14 @@ pub struct DeclaredAction {
     pub mode: ActionMode,
 }
 
-/// The config resolved to concrete timer definitions and ids.
+/// The config resolved to concrete task definitions and ids.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Resolved {
-    pub timers: Vec<TimerDef>,
+    pub tasks: Vec<TaskDef>,
 }
 
-pub fn timer_id(key: &str) -> TimerId {
-    Uuid::new_v5(&TIMER_NAMESPACE, key.as_bytes())
+pub fn task_id(key: &str) -> TaskId {
+    Uuid::new_v5(&TASK_NAMESPACE, key.as_bytes())
 }
 
 impl DeclaredConfig {
@@ -60,16 +60,16 @@ impl DeclaredConfig {
 
     /// Validate and turn keys into ids.
     pub fn resolve(self) -> Result<Resolved> {
-        let mut timers = Vec::with_capacity(self.timers.len());
-        for t in self.timers {
+        let mut tasks = Vec::with_capacity(self.tasks.len());
+        for t in self.tasks {
             if t.key.trim().is_empty() {
-                bail!("declared timer has an empty key");
+                bail!("declared task has an empty key");
             }
-            let id = timer_id(&t.key);
-            if timers.iter().any(|d: &TimerDef| d.id == id) {
-                bail!("timer key {:?} is declared twice", t.key);
+            let id = task_id(&t.key);
+            if tasks.iter().any(|d: &TaskDef| d.id == id) {
+                bail!("task key {:?} is declared twice", t.key);
             }
-            let def = TimerDef {
+            let def = TaskDef {
                 id,
                 name: t.name.trim().to_string(),
                 kind: t.kind,
@@ -81,10 +81,10 @@ impl DeclaredConfig {
                     .collect(),
                 focus_on_fire: t.focus_on_fire,
             };
-            def.validate().map_err(|e| anyhow::anyhow!("timer {:?}: {e}", t.key))?;
-            timers.push(def);
+            def.validate().map_err(|e| anyhow::anyhow!("task {:?}: {e}", t.key))?;
+            tasks.push(def);
         }
-        Ok(Resolved { timers })
+        Ok(Resolved { tasks })
     }
 }
 
@@ -99,23 +99,23 @@ mod tests {
     #[test]
     fn resolves_stable_ids_and_defaults() {
         let r = parse(
-            r#"{"timers":[{"key":"lab","name":"Lab closes","kind":{"type":"countdown","duration_secs":900},
+            r#"{"tasks":[{"key":"lab","name":"Lab closes","kind":{"type":"countdown","duration_secs":900},
                 "actions":[{"kind":{"type":"command","cmd":"true"}}]}]}"#,
         )
         .unwrap();
-        let t = &r.timers[0];
-        assert_eq!(t.id, timer_id("lab"));
-        assert_eq!(t.id, timer_id("lab"), "deterministic");
+        let t = &r.tasks[0];
+        assert_eq!(t.id, task_id("lab"));
+        assert_eq!(t.id, task_id("lab"), "deterministic");
         assert!(t.focus_on_fire);
         assert_eq!(t.actions[0].mode, ActionMode::Parallel);
         // Action ids are stable too.
         assert_eq!(
             parse(
-                r#"{"timers":[{"key":"lab","name":"x","kind":{"type":"countdown","duration_secs":1},
+                r#"{"tasks":[{"key":"lab","name":"x","kind":{"type":"countdown","duration_secs":1},
             "actions":[{"kind":{"type":"command","cmd":"y"}}]}]}"#
             )
             .unwrap()
-            .timers[0]
+            .tasks[0]
                 .actions[0]
                 .id,
             t.actions[0].id
@@ -124,12 +124,12 @@ mod tests {
 
     #[test]
     fn rejects_bad_config() {
-        let dup = r#"{"timers":[{"key":"a","name":"a","kind":{"type":"countdown","duration_secs":1}},
+        let dup = r#"{"tasks":[{"key":"a","name":"a","kind":{"type":"countdown","duration_secs":1}},
                                 {"key":"a","name":"b","kind":{"type":"countdown","duration_secs":1}}]}"#;
         assert!(parse(dup).unwrap_err().to_string().contains("declared twice"));
-        let zero = r#"{"timers":[{"key":"a","name":"a","kind":{"type":"countdown","duration_secs":0}}]}"#;
+        let zero = r#"{"tasks":[{"key":"a","name":"a","kind":{"type":"countdown","duration_secs":0}}]}"#;
         assert!(parse(zero).unwrap_err().to_string().contains("duration"));
-        assert!(serde_json::from_str::<DeclaredConfig>(r#"{"timerz":[]}"#).is_err(), "typos are errors");
+        assert!(serde_json::from_str::<DeclaredConfig>(r#"{"taskz":[]}"#).is_err(), "typos are errors");
         // Assignments are made in the control deck, not in the config.
         assert!(serde_json::from_str::<DeclaredConfig>(r#"{"assignments":{}}"#).is_err());
     }

@@ -1,11 +1,11 @@
-//! The agent's mirror of its assigned timers, plus the local firing decision.
+//! The agent's mirror of its assigned tasks, plus the local firing decision.
 
 use std::collections::{HashMap, VecDeque};
 
 use chrono::{DateTime, Duration, Utc};
-use firefight_core::model::{Action, ClientId, RunId, TimerDef, TimerId};
+use firefight_core::model::{Action, HostId, RunId, TaskDef, TaskId};
 use firefight_core::protocol::{AgentStatus, UiEvent};
-use firefight_core::run::{RunState, TimerRun};
+use firefight_core::run::{RunState, TaskRun};
 
 /// How many fired run ids to remember for de-duplication.
 const FIRED_MEMORY: usize = 256;
@@ -13,7 +13,7 @@ const FIRED_MEMORY: usize = 256;
 /// A run that should execute its actions now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fire {
-    pub timer_id: TimerId,
+    pub task_id: TaskId,
     pub run_id: RunId,
     pub actions: Vec<Action>,
 }
@@ -21,24 +21,24 @@ pub struct Fire {
 #[derive(Debug)]
 pub struct AgentState {
     pub status: AgentStatus,
-    pub client_id: Option<ClientId>,
+    pub host_id: Option<HostId>,
     pub name: String,
-    timers: Vec<TimerDef>,
-    runs: HashMap<TimerId, TimerRun>,
+    tasks: Vec<TaskDef>,
+    runs: HashMap<TaskId, TaskRun>,
     /// Estimated `server clock - local clock`, in milliseconds.
     offset_ms: Option<f64>,
     fired: VecDeque<RunId>,
     /// Runs this agent started executing, until the server reports they ended.
-    executing: HashMap<TimerId, RunId>,
+    executing: HashMap<TaskId, RunId>,
 }
 
 impl AgentState {
-    pub fn new(name: String, client_id: Option<ClientId>) -> Self {
+    pub fn new(name: String, host_id: Option<HostId>) -> Self {
         Self {
             status: AgentStatus::Disconnected,
-            client_id,
+            host_id,
             name,
-            timers: vec![],
+            tasks: vec![],
             runs: HashMap::new(),
             offset_ms: None,
             fired: VecDeque::new(),
@@ -70,47 +70,47 @@ impl AgentState {
         self.fired.push_back(run_id);
     }
 
-    fn fire_for(&mut self, run: &TimerRun) -> Option<Fire> {
+    fn fire_for(&mut self, run: &TaskRun) -> Option<Fire> {
         if self.has_fired(run.run_id) {
             return None;
         }
-        let def = self.timers.iter().find(|t| t.id == run.timer_id)?;
-        let fire = Fire { timer_id: def.id, run_id: run.run_id, actions: def.actions.clone() };
+        let def = self.tasks.iter().find(|t| t.id == run.task_id)?;
+        let fire = Fire { task_id: def.id, run_id: run.run_id, actions: def.actions.clone() };
         self.mark_fired(run.run_id);
-        self.executing.insert(run.timer_id, run.run_id);
+        self.executing.insert(run.task_id, run.run_id);
         Some(fire)
     }
 
-    /// Whether the run this agent is executing for `timer_id` was reset, dismissed,
+    /// Whether the run this agent is executing for `task_id` was reset, dismissed,
     /// snoozed or unassigned since it fired. If so it is forgotten, and the caller
     /// should stop its actions and sounds.
-    fn take_ended(&mut self, timer_id: TimerId) -> bool {
-        let Some(run_id) = self.executing.get(&timer_id) else { return false };
+    fn take_ended(&mut self, task_id: TaskId) -> bool {
+        let Some(run_id) = self.executing.get(&task_id) else { return false };
         let live = self
             .runs
-            .get(&timer_id)
+            .get(&task_id)
             .is_some_and(|r| r.run_id == *run_id && matches!(r.state, RunState::Running | RunState::Firing));
         if !live {
-            self.executing.remove(&timer_id);
+            self.executing.remove(&task_id);
         }
         !live
     }
 
     /// The server stopped `run_id`; returns whether this agent is executing it.
-    pub fn take_stopped(&mut self, timer_id: TimerId, run_id: RunId) -> bool {
-        let ours = self.executing.get(&timer_id) == Some(&run_id);
+    pub fn take_stopped(&mut self, task_id: TaskId, run_id: RunId) -> bool {
+        let ours = self.executing.get(&task_id) == Some(&run_id);
         if ours {
-            self.executing.remove(&timer_id);
+            self.executing.remove(&task_id);
         }
         ours
     }
 
-    /// Replace the assigned timers. Runs that already fired before this sync
-    /// (e.g. while the agent was offline) are not replayed. Returns the timers
+    /// Replace the assigned tasks. Runs that already fired before this sync
+    /// (e.g. while the agent was offline) are not replayed. Returns the tasks
     /// whose executing run ended meanwhile.
-    pub fn apply_assigned(&mut self, timers: Vec<TimerDef>, runs: Vec<TimerRun>) -> Vec<TimerId> {
-        self.timers = timers;
-        self.runs = runs.into_iter().map(|r| (r.timer_id, r)).collect();
+    pub fn apply_assigned(&mut self, tasks: Vec<TaskDef>, runs: Vec<TaskRun>) -> Vec<TaskId> {
+        self.tasks = tasks;
+        self.runs = runs.into_iter().map(|r| (r.task_id, r)).collect();
         let already: Vec<_> = self.runs.values().filter(|r| r.state == RunState::Firing).map(|r| r.run_id).collect();
         for id in already {
             if !self.has_fired(id) {
@@ -125,14 +125,14 @@ impl AgentState {
     /// the agent has not executed yet (it was late locally), and whether the run
     /// the agent was executing ended (so its actions and sounds should stop
     /// before any new fire starts).
-    pub fn apply_run(&mut self, run: TimerRun) -> (Option<Fire>, bool) {
-        let timer_id = run.timer_id;
-        if !self.timers.iter().any(|t| t.id == timer_id) {
+    pub fn apply_run(&mut self, run: TaskRun) -> (Option<Fire>, bool) {
+        let task_id = run.task_id;
+        if !self.tasks.iter().any(|t| t.id == task_id) {
             return (None, false);
         }
         let firing = run.state == RunState::Firing;
-        self.runs.insert(timer_id, run.clone());
-        let stopped = self.take_ended(timer_id);
+        self.runs.insert(task_id, run.clone());
+        let stopped = self.take_ended(task_id);
         let fire = if firing { self.fire_for(&run) } else { None };
         (fire, stopped)
     }
@@ -147,10 +147,10 @@ impl AgentState {
     pub fn ui_event(&self, local_now: DateTime<Utc>) -> UiEvent {
         UiEvent::State {
             status: self.status,
-            client_id: self.client_id,
+            host_id: self.host_id,
             name: self.name.clone(),
-            timers: self.timers.clone(),
-            runs: self.timers.iter().filter_map(|t| self.runs.get(&t.id).cloned()).collect(),
+            tasks: self.tasks.clone(),
+            runs: self.tasks.iter().filter_map(|t| self.runs.get(&t.id).cloned()).collect(),
             server_now: self.server_now(local_now),
         }
     }
@@ -160,18 +160,18 @@ impl AgentState {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use firefight_core::model::{ActionKind, ActionMode, TimerKind};
+    use firefight_core::model::{ActionKind, ActionMode, TaskKind};
     use uuid::Uuid;
 
     fn t(secs: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(1_800_000_000 + secs, 0).unwrap()
     }
 
-    fn setup() -> (AgentState, TimerRun) {
-        let def = TimerDef {
+    fn setup() -> (AgentState, TaskRun) {
+        let def = TaskDef {
             id: Uuid::new_v4(),
             name: "t".into(),
-            kind: TimerKind::Countdown { duration_secs: 10 },
+            kind: TaskKind::Countdown { duration_secs: 10 },
             actions: vec![Action {
                 id: Uuid::new_v4(),
                 kind: ActionKind::Command { cmd: "true".into() },
@@ -179,7 +179,7 @@ mod tests {
             }],
             focus_on_fire: true,
         };
-        let mut run = TimerRun::idle(def.id, 10_000);
+        let mut run = TaskRun::idle(def.id, 10_000);
         run.start(t(0)).unwrap();
         let mut s = AgentState::new("a".into(), None);
         s.apply_assigned(vec![def], vec![run.clone()]);
@@ -233,31 +233,31 @@ mod tests {
     fn stop_message_only_stops_the_run_it_names() {
         let (mut s, run) = setup();
         assert_eq!(s.due(t(10)).len(), 1);
-        assert!(!s.take_stopped(run.timer_id, Uuid::new_v4()));
-        assert!(s.take_stopped(run.timer_id, run.run_id));
-        assert!(!s.take_stopped(run.timer_id, run.run_id));
+        assert!(!s.take_stopped(run.task_id, Uuid::new_v4()));
+        assert!(s.take_stopped(run.task_id, run.run_id));
+        assert!(!s.take_stopped(run.task_id, run.run_id));
     }
 
     #[test]
     fn unassigning_stops_the_run() {
         let (mut s, _) = setup();
         let fired = s.due(t(10));
-        assert_eq!(s.apply_assigned(vec![], vec![]), vec![fired[0].timer_id]);
+        assert_eq!(s.apply_assigned(vec![], vec![]), vec![fired[0].task_id]);
     }
 
     #[test]
     fn sync_does_not_replay_runs_fired_while_offline() {
         let (mut s, mut run) = setup();
         run.fire().unwrap();
-        let timers = s.timers.clone();
-        s.apply_assigned(timers, vec![run.clone()]);
+        let tasks = s.tasks.clone();
+        s.apply_assigned(tasks, vec![run.clone()]);
         assert_eq!(s.apply_run(run).0, None);
     }
 
     #[test]
     fn unassigned_runs_are_ignored() {
         let (mut s, _) = setup();
-        let mut other = TimerRun::idle(Uuid::new_v4(), 1);
+        let mut other = TaskRun::idle(Uuid::new_v4(), 1);
         other.start(t(0)).unwrap();
         other.fire().unwrap();
         assert_eq!(s.apply_run(other), (None, false));

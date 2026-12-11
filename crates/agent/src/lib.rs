@@ -1,4 +1,4 @@
-//! firefight agent: runs on each client machine, mirrors its assigned timers
+//! firefight agent: runs on each host machine, mirrors its assigned tasks
 //! from the server and executes their actions locally when they finish.
 
 pub mod config;
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use firefight_core::model::{ActionResult, ClientStatus, TimerId};
+use firefight_core::model::{ActionResult, HostStatus, TaskId};
 use firefight_core::protocol::{AgentMsg, AgentStatus, ServerMsg};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
@@ -36,8 +36,8 @@ struct Agent {
     /// Bumped whenever the UI-visible state changes.
     changed: watch::Sender<u64>,
     runner: Runner,
-    /// The task executing each timer's latest fired run.
-    tasks: Arc<Mutex<HashMap<TimerId, AbortHandle>>>,
+    /// The tokio job executing each task's latest fired run.
+    jobs: Arc<Mutex<HashMap<TaskId, AbortHandle>>>,
     results: mpsc::UnboundedSender<ActionResult>,
     outbox: mpsc::UnboundedSender<AgentMsg>,
 }
@@ -60,29 +60,29 @@ impl Agent {
     }
 
     fn fire(&self, fire: Fire) {
-        tracing::info!(timer = %fire.timer_id, run = %fire.run_id, "timer finished, running actions");
+        tracing::info!(task = %fire.task_id, run = %fire.run_id, "task finished, running actions");
         let ctx = Ctx {
-            timer_id: Some(fire.timer_id),
+            task_id: Some(fire.task_id),
             run_id: Some(fire.run_id),
             runner: self.runner.clone(),
             results: self.results.clone(),
         };
         let outbox = self.outbox.clone();
-        let task = tokio::spawn(async move {
+        let job = tokio::spawn(async move {
             exec::execute(fire.actions, ctx).await;
-            let _ = outbox.send(AgentMsg::RunComplete { timer_id: fire.timer_id, run_id: fire.run_id });
+            let _ = outbox.send(AgentMsg::RunComplete { task_id: fire.task_id, run_id: fire.run_id });
         });
-        self.tasks.lock().expect("tasks mutex poisoned").insert(fire.timer_id, task.abort_handle());
+        self.jobs.lock().expect("jobs mutex poisoned").insert(fire.task_id, job.abort_handle());
     }
 
-    /// Stop a timer's run immediately: abort its remaining actions (killing running
+    /// Stop a task's run immediately: abort its remaining actions (killing running
     /// commands) and silence its sounds. It then never reports completion.
-    fn stop_run(&self, timer_id: TimerId) {
-        if let Some(task) = self.tasks.lock().expect("tasks mutex poisoned").remove(&timer_id) {
-            tracing::info!(timer = %timer_id, "run ended by the server, stopping its actions");
-            task.abort();
+    fn stop_run(&self, task_id: TaskId) {
+        if let Some(job) = self.jobs.lock().expect("jobs mutex poisoned").remove(&task_id) {
+            tracing::info!(task = %task_id, "run ended by the server, stopping its actions");
+            job.abort();
         }
-        self.runner.stop(timer_id);
+        self.runner.stop(task_id);
     }
 }
 
@@ -104,12 +104,12 @@ pub async fn run_with(
     let (results, mut results_rx) = mpsc::unbounded_channel();
     let (outbox, outbox_rx) = mpsc::unbounded_channel();
     let agent = Agent {
-        state: Arc::new(Mutex::new(AgentState::new(config.name.clone(), config.client_id))),
+        state: Arc::new(Mutex::new(AgentState::new(config.name.clone(), config.host_id))),
         config: Arc::new(Mutex::new(config)),
         config_path,
         changed,
         runner,
-        tasks: Arc::default(),
+        jobs: Arc::default(),
         results,
         outbox,
     };
@@ -156,10 +156,10 @@ async fn connection_loop(agent: Agent, mut outbox: mpsc::UnboundedReceiver<Agent
                 tracing::warn!("server rejected this agent ({reason}); pairing again");
                 {
                     let mut cfg = agent.config.lock().expect("config mutex poisoned");
-                    cfg.client_id = None;
+                    cfg.host_id = None;
                     cfg.token = None;
                 }
-                agent.state().client_id = None;
+                agent.state().host_id = None;
                 agent.save_config();
                 backoff = Duration::from_secs(10);
             }
@@ -178,7 +178,7 @@ async fn session(agent: &Agent, outbox: &mut mpsc::UnboundedReceiver<AgentMsg>) 
     let (url, hello) = {
         let cfg = agent.config.lock().expect("config mutex poisoned");
         let hello = AgentMsg::Hello {
-            client_id: cfg.client_id,
+            host_id: cfg.host_id,
             token: cfg.token.clone(),
             hostname: config::hostname(),
             name: cfg.name.clone(),
@@ -238,18 +238,18 @@ async fn session(agent: &Agent, outbox: &mut mpsc::UnboundedReceiver<AgentMsg>) 
 fn handle_server_msg(agent: &Agent, msg: ServerMsg) {
     let now = Utc::now();
     match msg {
-        ServerMsg::Welcome { client_id, status, token } => {
+        ServerMsg::Welcome { host_id, status, token } => {
             {
                 let mut st = agent.state();
-                st.client_id = Some(client_id);
+                st.host_id = Some(host_id);
                 st.status = match status {
-                    ClientStatus::Pending => AgentStatus::Pending,
-                    ClientStatus::Approved => AgentStatus::Approved,
+                    HostStatus::Pending => AgentStatus::Pending,
+                    HostStatus::Approved => AgentStatus::Approved,
                 };
             }
             let mut cfg = agent.config.lock().expect("config mutex poisoned");
-            let changed = cfg.client_id != Some(client_id) || token.is_some();
-            cfg.client_id = Some(client_id);
+            let changed = cfg.host_id != Some(host_id) || token.is_some();
+            cfg.host_id = Some(host_id);
             if token.is_some() {
                 tracing::info!("approved by server; token stored");
                 cfg.token = token;
@@ -258,29 +258,29 @@ fn handle_server_msg(agent: &Agent, msg: ServerMsg) {
             if changed {
                 agent.save_config();
             }
-            if status == ClientStatus::Pending {
-                tracing::info!(client = %client_id, "waiting for approval in the control deck");
+            if status == HostStatus::Pending {
+                tracing::info!(host = %host_id, "waiting for approval in the control deck");
             }
         }
-        ServerMsg::Assigned { timers, runs, server_now } => {
+        ServerMsg::Assigned { tasks, runs, server_now } => {
             let ended = {
                 let mut st = agent.state();
                 st.observe_clock(server_now, now);
-                st.apply_assigned(timers, runs)
+                st.apply_assigned(tasks, runs)
             };
-            for timer_id in ended {
-                agent.stop_run(timer_id);
+            for task_id in ended {
+                agent.stop_run(task_id);
             }
         }
         ServerMsg::RunUpdate { run, server_now } => {
-            let timer_id = run.timer_id;
+            let task_id = run.task_id;
             let (fire, stopped) = {
                 let mut st = agent.state();
                 st.observe_clock(server_now, now);
                 st.apply_run(run)
             };
             if stopped {
-                agent.stop_run(timer_id);
+                agent.stop_run(task_id);
             }
             if let Some(f) = fire {
                 agent.fire(f);
@@ -288,18 +288,17 @@ fn handle_server_msg(agent: &Agent, msg: ServerMsg) {
         }
         ServerMsg::TestRun { actions } => {
             tracing::info!("test run requested");
-            let ctx =
-                Ctx { timer_id: None, run_id: None, runner: agent.runner.clone(), results: agent.results.clone() };
+            let ctx = Ctx { task_id: None, run_id: None, runner: agent.runner.clone(), results: agent.results.clone() };
             tokio::spawn(exec::execute(actions, ctx));
         }
-        ServerMsg::Dismissed { timer_id, run_id } => {
-            let ours = agent.state().take_stopped(timer_id, run_id);
+        ServerMsg::Dismissed { task_id, run_id } => {
+            let ours = agent.state().take_stopped(task_id, run_id);
             if ours {
-                agent.stop_run(timer_id);
+                agent.stop_run(task_id);
             }
         }
-        ServerMsg::ClientOp { op } => {
-            tokio::spawn(exec::client_op(op, agent.runner.clone(), agent.results.clone()));
+        ServerMsg::HostOp { op } => {
+            tokio::spawn(exec::host_op(op, agent.runner.clone(), agent.results.clone()));
         }
         ServerMsg::Rejected { .. } => {}
     }

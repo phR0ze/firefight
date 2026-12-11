@@ -3,7 +3,7 @@
 #   systemctl --user enable --now firefight-server
 # Adjust ExecStart to where firefight-server is installed.
 [Unit]
-Description=firefight timer server
+Description=firefight task server
 After=network-online.target
 Wants=network-online.target
 

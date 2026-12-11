@@ -4,7 +4,7 @@ import 'package:firefight/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  // Shape produced by serde for crates/core TimerDef.
+  // Shape produced by serde for crates/core TaskDef.
   const serverJson = '''
   {
     "id": "8f0c3a8e-1f7a-4b7e-9c55-0a4f1c2b3d4e",
@@ -16,8 +16,8 @@ void main() {
     ]
   }''';
 
-  test('TimerDef parses server JSON and round-trips', () {
-    final def = TimerDef.fromJson(jsonDecode(serverJson) as Map<String, dynamic>);
+  test('TaskDef parses server JSON and round-trips', () {
+    final def = TaskDef.fromJson(jsonDecode(serverJson) as Map<String, dynamic>);
     expect(def.name, 'Stand-up');
     final kind = def.kind as AtTime;
     expect(kind.time, (hour: 9, minute: 45));
@@ -25,7 +25,7 @@ void main() {
     expect(def.actions[1].mode, ActionMode.afterPrevious);
     expect(def.subtitle, 'At 09:45 · Mon Wed');
 
-    final again = TimerDef.fromJson(jsonDecode(jsonEncode(def.toJson())) as Map<String, dynamic>);
+    final again = TaskDef.fromJson(jsonDecode(jsonEncode(def.toJson())) as Map<String, dynamic>);
     expect(jsonEncode(again.toJson()), jsonEncode(def.toJson()));
   });
 
@@ -43,7 +43,7 @@ void main() {
   });
 
   test('countdown draft JSON matches the server API', () {
-    final def = TimerDef(id: '', name: 'Tea', kind: const Countdown(Duration(minutes: 4)));
+    final def = TaskDef(id: '', name: 'Tea', kind: const Countdown(Duration(minutes: 4)));
     expect(def.toDraftJson(), {
       'name': 'Tea',
       'kind': {'type': 'countdown', 'duration_secs': 240},
@@ -52,11 +52,11 @@ void main() {
     });
   });
 
-  test('TimerRun remaining and fraction', () {
+  test('TaskRun remaining and fraction', () {
     final now = DateTime.utc(2026, 11, 9, 12);
-    final run = TimerRun.fromJson({
+    final run = TaskRun.fromJson({
       'run_id': 'r',
-      'timer_id': 't',
+      'task_id': 't',
       'state': 'running',
       'ends_at': now.add(const Duration(seconds: 30)).toIso8601String(),
       'remaining_ms': 60000,
@@ -77,9 +77,9 @@ void main() {
 
   test('time can only be subtracted while some would be left', () {
     final now = DateTime.utc(2030);
-    TimerRun run(RunState state, int ms) => TimerRun(
+    TaskRun run(RunState state, int ms) => TaskRun(
       runId: 'r',
-      timerId: 't',
+      taskId: 't',
       state: state,
       endsAt: state == RunState.running ? now.add(Duration(milliseconds: ms)) : null,
       remainingMs: ms,
@@ -95,10 +95,10 @@ void main() {
   });
 
   test('BulkOp matches the server rules', () {
-    final countdown = TimerDef(id: 'c', name: 'c', kind: const Countdown(Duration(seconds: 10)));
-    final scheduled = TimerDef(id: 's', name: 's', kind: const AtTime((hour: 9, minute: 0), RepeatDaily()));
-    TimerRun run(RunState state, {int remainingMs = 10000}) =>
-        TimerRun(runId: 'r', timerId: 'c', state: state, endsAt: null, remainingMs: remainingMs, totalMs: 10000);
+    final countdown = TaskDef(id: 'c', name: 'c', kind: const Countdown(Duration(seconds: 10)));
+    final scheduled = TaskDef(id: 's', name: 's', kind: const AtTime((hour: 9, minute: 0), RepeatDaily()));
+    TaskRun run(RunState state, {int remainingMs = 10000}) =>
+        TaskRun(runId: 'r', taskId: 'c', state: state, endsAt: null, remainingMs: remainingMs, totalMs: 10000);
 
     expect(BulkOp.start.appliesTo(countdown, run(RunState.idle)), isTrue);
     expect(BulkOp.start.appliesTo(countdown, run(RunState.paused)), isTrue);
@@ -113,29 +113,29 @@ void main() {
     expect(BulkOp.reset.appliesTo(scheduled, run(RunState.running)), isTrue);
   });
 
-  test('ClientOp matches the server rules', () {
+  test('HostOp matches the server rules', () {
     ScreenState screen({bool loggedIn = false, bool locked = false, bool canLogin = true}) =>
         ScreenState(loggedIn: loggedIn, locked: locked, canLogin: canLogin);
-    List<ClientOp> applies(ScreenState? s) => [
-      for (final op in ClientOp.values)
+    List<HostOp> applies(ScreenState? s) => [
+      for (final op in HostOp.values)
         if (op.appliesTo(s)) op,
     ];
 
     expect(applies(null), isEmpty, reason: 'agent too old to report its screen');
-    expect(applies(screen()), [ClientOp.login, ClientOp.shutdown]);
-    expect(applies(screen(canLogin: false)), [ClientOp.shutdown]);
-    expect(applies(screen(loggedIn: true)), [ClientOp.logout, ClientOp.lock, ClientOp.shutdown]);
-    expect(applies(screen(loggedIn: true, locked: true)), [ClientOp.logout, ClientOp.unlock, ClientOp.shutdown]);
+    expect(applies(screen()), [HostOp.login, HostOp.shutdown]);
+    expect(applies(screen(canLogin: false)), [HostOp.shutdown]);
+    expect(applies(screen(loggedIn: true)), [HostOp.logout, HostOp.lock, HostOp.shutdown]);
+    expect(applies(screen(loggedIn: true, locked: true)), [HostOp.logout, HostOp.unlock, HostOp.shutdown]);
 
-    final view = ClientView.fromJson({
+    final view = HostView.fromJson({
       'id': 'a',
       'name': 'A',
       'hostname': 'h',
       'status': 'approved',
       'online': true,
-      'assigned_timers': <dynamic>[],
+      'assigned_tasks': <dynamic>[],
       'last_result': {
-        'timer_id': null,
+        'task_id': null,
         'action_id': '00000000-0000-0000-0000-000000000000',
         'ok': true,
         'exit_code': 0,
@@ -144,9 +144,9 @@ void main() {
       },
       'screen': {'logged_in': true, 'locked': false, 'can_login': true},
     });
-    expect(view.canDo(ClientOp.lock), isTrue);
-    expect(view.canDo(ClientOp.login), isFalse);
-    expect(view.lastResult!.fromClientOp, isTrue);
+    expect(view.canDo(HostOp.lock), isTrue);
+    expect(view.canDo(HostOp.login), isFalse);
+    expect(view.lastResult!.fromHostOp, isTrue);
   });
 
   test('parseTimeLeft takes minutes, clock times and units', () {

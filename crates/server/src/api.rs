@@ -11,11 +11,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
-use firefight_core::model::{
-    Action, ClientId, ClientOp, ClientView, TimerDef, TimerId, TimerKind, default_focus_on_fire,
-};
+use firefight_core::model::{Action, HostId, HostOp, HostView, TaskDef, TaskId, TaskKind, default_focus_on_fire};
 use firefight_core::protocol::{AgentMsg, ServerMsg};
-use firefight_core::run::TimerRun;
+use firefight_core::run::TaskRun;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
@@ -38,24 +36,24 @@ impl AppState {
 
 pub fn router(state: AppState) -> Router {
     let admin = Router::new()
-        .route("/timers", get(list_timers).post(create_timer))
-        .route("/timers/{id}", put(update_timer).delete(delete_timer))
-        .route("/timers/{id}/{op}", post(control_timer))
-        .route("/clients", get(list_clients))
-        .route("/clients/start", post(|s| bulk_all(s, Bulk::Start)))
-        .route("/clients/pause", post(|s| bulk_all(s, Bulk::Pause)))
-        .route("/clients/reset", post(|s| bulk_all(s, Bulk::Reset)))
-        .route("/clients/login", post(|s| client_op_all(s, ClientOp::Login)))
-        .route("/clients/logout", post(|s| client_op_all(s, ClientOp::Logout)))
-        .route("/clients/lock", post(|s| client_op_all(s, ClientOp::Lock)))
-        .route("/clients/unlock", post(|s| client_op_all(s, ClientOp::Unlock)))
-        .route("/clients/shutdown", post(|s| client_op_all(s, ClientOp::Shutdown)))
-        .route("/clients/{id}", axum::routing::patch(rename_client).delete(delete_client))
-        .route("/clients/{id}/approve", post(approve_client))
-        .route("/clients/{id}/assignments", put(set_assignments))
-        .route("/clients/{id}/test", post(test_run))
-        .route("/clients/{id}/{op}", post(client_action))
-        .route("/clients/{id}/timers/{timer_id}/{op}", post(control_client_timer))
+        .route("/tasks", get(list_tasks).post(create_task))
+        .route("/tasks/{id}", put(update_task).delete(delete_task))
+        .route("/tasks/{id}/{op}", post(control_task))
+        .route("/hosts", get(list_hosts))
+        .route("/hosts/start", post(|s| bulk_all(s, Bulk::Start)))
+        .route("/hosts/pause", post(|s| bulk_all(s, Bulk::Pause)))
+        .route("/hosts/reset", post(|s| bulk_all(s, Bulk::Reset)))
+        .route("/hosts/login", post(|s| host_op_all(s, HostOp::Login)))
+        .route("/hosts/logout", post(|s| host_op_all(s, HostOp::Logout)))
+        .route("/hosts/lock", post(|s| host_op_all(s, HostOp::Lock)))
+        .route("/hosts/unlock", post(|s| host_op_all(s, HostOp::Unlock)))
+        .route("/hosts/shutdown", post(|s| host_op_all(s, HostOp::Shutdown)))
+        .route("/hosts/{id}", axum::routing::patch(rename_host).delete(delete_host))
+        .route("/hosts/{id}/approve", post(approve_host))
+        .route("/hosts/{id}/assignments", put(set_assignments))
+        .route("/hosts/{id}/test", post(test_run))
+        .route("/hosts/{id}/{op}", post(host_action))
+        .route("/hosts/{id}/tasks/{task_id}/{op}", post(control_host_task))
         .route("/ws", get(admin_ws))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
 
@@ -110,22 +108,22 @@ async fn require_admin(
     }
 }
 
-// ---- timers -----------------------------------------------------------------
+// ---- tasks -----------------------------------------------------------------
 
-/// Timer fields editable from the deck; the id comes from the path or is generated.
+/// Task fields editable from the deck; the id comes from the path or is generated.
 #[derive(Deserialize)]
-struct TimerDraft {
+struct TaskDraft {
     name: String,
-    kind: TimerKind,
+    kind: TaskKind,
     #[serde(default)]
     actions: Vec<Action>,
     #[serde(default = "default_focus_on_fire")]
     focus_on_fire: bool,
 }
 
-impl TimerDraft {
-    fn into_def(self, id: TimerId) -> Result<TimerDef, ApiError> {
-        let def = TimerDef {
+impl TaskDraft {
+    fn into_def(self, id: TaskId) -> Result<TaskDef, ApiError> {
+        let def = TaskDef {
             id,
             name: self.name.trim().to_string(),
             kind: self.kind,
@@ -137,30 +135,30 @@ impl TimerDraft {
     }
 }
 
-async fn list_timers(State(s): State<AppState>) -> Json<Vec<TimerDef>> {
-    Json(s.hub().timers().to_vec())
+async fn list_tasks(State(s): State<AppState>) -> Json<Vec<TaskDef>> {
+    Json(s.hub().tasks().to_vec())
 }
 
-async fn create_timer(State(s): State<AppState>, Json(draft): Json<TimerDraft>) -> ApiResult<TimerDef> {
+async fn create_task(State(s): State<AppState>, Json(draft): Json<TaskDraft>) -> ApiResult<TaskDef> {
     let def = draft.into_def(Uuid::new_v4())?;
-    Ok(Json(s.hub().upsert_timer(def, Utc::now())))
+    Ok(Json(s.hub().upsert_task(def, Utc::now())))
 }
 
-async fn update_timer(
+async fn update_task(
     State(s): State<AppState>,
-    Path(id): Path<TimerId>,
-    Json(draft): Json<TimerDraft>,
-) -> ApiResult<TimerDef> {
+    Path(id): Path<TaskId>,
+    Json(draft): Json<TaskDraft>,
+) -> ApiResult<TaskDef> {
     let def = draft.into_def(id)?;
     let mut hub = s.hub();
-    if !hub.timers().iter().any(|t| t.id == id) {
-        return Err(ApiError(StatusCode::NOT_FOUND, "no such timer".into()));
+    if !hub.tasks().iter().any(|t| t.id == id) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such task".into()));
     }
-    Ok(Json(hub.upsert_timer(def, Utc::now())))
+    Ok(Json(hub.upsert_task(def, Utc::now())))
 }
 
-async fn delete_timer(State(s): State<AppState>, Path(id): Path<TimerId>) -> Result<StatusCode, ApiError> {
-    s.hub().delete_timer(id, Utc::now())?;
+async fn delete_task(State(s): State<AppState>, Path(id): Path<TaskId>) -> Result<StatusCode, ApiError> {
+    s.hub().delete_task(id, Utc::now())?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -169,11 +167,11 @@ struct SecsQuery {
     secs: Option<u64>,
 }
 
-async fn control_timer(
+async fn control_task(
     State(s): State<AppState>,
-    Path((id, op)): Path<(TimerId, String)>,
+    Path((id, op)): Path<(TaskId, String)>,
     Query(q): Query<SecsQuery>,
-) -> ApiResult<TimerRun> {
+) -> ApiResult<TaskRun> {
     let op = match op.as_str() {
         "start" | "resume" => Control::Start,
         "pause" => Control::Pause,
@@ -186,18 +184,18 @@ async fn control_timer(
     Ok(Json(s.hub().control(id, op, Utc::now())?))
 }
 
-// ---- clients ----------------------------------------------------------------
+// ---- hosts ----------------------------------------------------------------
 
-async fn list_clients(State(s): State<AppState>) -> Json<Vec<ClientView>> {
-    Json(s.hub().clients())
+async fn list_hosts(State(s): State<AppState>) -> Json<Vec<HostView>> {
+    Json(s.hub().hosts())
 }
 
-async fn approve_client(State(s): State<AppState>, Path(id): Path<ClientId>) -> ApiResult<ClientView> {
-    Ok(Json(s.hub().approve_client(id, Utc::now())?))
+async fn approve_host(State(s): State<AppState>, Path(id): Path<HostId>) -> ApiResult<HostView> {
+    Ok(Json(s.hub().approve_host(id, Utc::now())?))
 }
 
-async fn delete_client(State(s): State<AppState>, Path(id): Path<ClientId>) -> Result<StatusCode, ApiError> {
-    s.hub().remove_client(id, "removed by administrator")?;
+async fn delete_host(State(s): State<AppState>, Path(id): Path<HostId>) -> Result<StatusCode, ApiError> {
+    s.hub().remove_host(id, "removed by administrator")?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -206,25 +204,25 @@ struct Rename {
     name: String,
 }
 
-async fn rename_client(
+async fn rename_host(
     State(s): State<AppState>,
-    Path(id): Path<ClientId>,
+    Path(id): Path<HostId>,
     Json(body): Json<Rename>,
-) -> ApiResult<ClientView> {
-    Ok(Json(s.hub().rename_client(id, body.name)?))
+) -> ApiResult<HostView> {
+    Ok(Json(s.hub().rename_host(id, body.name)?))
 }
 
 #[derive(Serialize, Deserialize)]
 struct Assignments {
-    timers: Vec<TimerId>,
+    tasks: Vec<TaskId>,
 }
 
 async fn set_assignments(
     State(s): State<AppState>,
-    Path(id): Path<ClientId>,
+    Path(id): Path<HostId>,
     Json(body): Json<Assignments>,
-) -> ApiResult<ClientView> {
-    Ok(Json(s.hub().set_assignments(id, body.timers, Utc::now())?))
+) -> ApiResult<HostView> {
+    Ok(Json(s.hub().set_assignments(id, body.tasks, Utc::now())?))
 }
 
 fn parse_bulk(op: &str) -> Result<Bulk, ApiError> {
@@ -236,32 +234,29 @@ fn parse_bulk(op: &str) -> Result<Bulk, ApiError> {
     }
 }
 
-/// Start, pause or reset every timer assigned to a client, for that client only; or log in, log
-/// out, lock, unlock or shut down the client's machine.
-async fn client_action(
-    State(s): State<AppState>,
-    Path((id, op)): Path<(ClientId, String)>,
-) -> Result<Response, ApiError> {
-    if let Some(op) = ClientOp::parse(&op) {
-        s.hub().client_op(id, op)?;
+/// Start, pause or reset every task assigned to a host, for that host only; or log in, log
+/// out, lock, unlock or shut down the host's machine.
+async fn host_action(State(s): State<AppState>, Path((id, op)): Path<(HostId, String)>) -> Result<Response, ApiError> {
+    if let Some(op) = HostOp::parse(&op) {
+        s.hub().host_op(id, op)?;
         return Ok(StatusCode::ACCEPTED.into_response());
     }
     let op = parse_bulk(&op)?;
-    Ok(Json(s.hub().bulk_client(id, op, Utc::now())?).into_response())
+    Ok(Json(s.hub().bulk_host(id, op, Utc::now())?).into_response())
 }
 
-/// Log in, log out, lock, unlock or shut down every online client it applies to.
-async fn client_op_all(State(s): State<AppState>, op: ClientOp) -> ApiResult<Vec<ClientId>> {
-    Ok(Json(s.hub().client_op_all(op)?))
+/// Log in, log out, lock, unlock or shut down every online host it applies to.
+async fn host_op_all(State(s): State<AppState>, op: HostOp) -> ApiResult<Vec<HostId>> {
+    Ok(Json(s.hub().host_op_all(op)?))
 }
 
-/// Start, pause, reset or dismiss one of a client's timers, or change its time left, for that
-/// client only.
-async fn control_client_timer(
+/// Start, pause, reset or dismiss one of a host's tasks, or change its time left, for that
+/// host only.
+async fn control_host_task(
     State(s): State<AppState>,
-    Path((id, timer_id, op)): Path<(ClientId, TimerId, String)>,
+    Path((id, task_id, op)): Path<(HostId, TaskId, String)>,
     Query(q): Query<SecsQuery>,
-) -> ApiResult<TimerRun> {
+) -> ApiResult<TaskRun> {
     let op = match op.as_str() {
         "start" | "resume" => Control::Start,
         "pause" => Control::Pause,
@@ -275,13 +270,13 @@ async fn control_client_timer(
         "subtract" => Control::Subtract { secs: q.secs.unwrap_or(60) },
         _ => return Err(ApiError(StatusCode::NOT_FOUND, format!("unknown operation {op}"))),
     };
-    Ok(Json(s.hub().control_client(id, timer_id, op, Utc::now())?))
+    Ok(Json(s.hub().control_host(id, task_id, op, Utc::now())?))
 }
 
-/// Start, pause or reset every timer assigned to any approved client, for every client with it.
-/// Clients following their own copy of a run are started and paused where they are; resetting
-/// brings them back in step on each timer's shared run.
-async fn bulk_all(State(s): State<AppState>, op: Bulk) -> ApiResult<Vec<TimerRun>> {
+/// Start, pause or reset every task assigned to any approved host, for every host with it.
+/// Hosts following their own copy of a run are started and paused where they are; resetting
+/// brings them back in step on each task's shared run.
+async fn bulk_all(State(s): State<AppState>, op: Bulk) -> ApiResult<Vec<TaskRun>> {
     Ok(Json(s.hub().bulk_all(op, Utc::now())?))
 }
 
@@ -292,7 +287,7 @@ struct TestRun {
 
 async fn test_run(
     State(s): State<AppState>,
-    Path(id): Path<ClientId>,
+    Path(id): Path<HostId>,
     Json(body): Json<TestRun>,
 ) -> Result<StatusCode, ApiError> {
     s.hub().test_run(id, body.actions)?;
@@ -347,14 +342,14 @@ async fn agent_session(s: AppState, mut socket: WebSocket) {
         Ok(Some(Ok(Message::Text(t)))) => serde_json::from_str::<AgentMsg>(&t).ok(),
         _ => None,
     };
-    let Some(AgentMsg::Hello { client_id, token, hostname, name, enroll_key }) = hello else {
+    let Some(AgentMsg::Hello { host_id, token, hostname, name, enroll_key }) = hello else {
         let _ = socket.send(to_msg(&ServerMsg::Rejected { reason: "expected hello".into() })).await;
         return;
     };
 
-    let outcome = s.hub().agent_hello(client_id, token, hostname, name, enroll_key, Utc::now());
+    let outcome = s.hub().agent_hello(host_id, token, hostname, name, enroll_key, Utc::now());
     let (id, conn_id, mut rx) = match outcome {
-        HelloOutcome::Accepted { client_id, conn_id, rx } => (client_id, conn_id, rx),
+        HelloOutcome::Accepted { host_id, conn_id, rx } => (host_id, conn_id, rx),
         HelloOutcome::Rejected(reason) => {
             tracing::warn!("agent rejected: {reason}");
             let _ = socket.send(to_msg(&ServerMsg::Rejected { reason })).await;
@@ -375,7 +370,7 @@ async fn agent_session(s: AppState, mut socket: WebSocket) {
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(t))) => match serde_json::from_str::<AgentMsg>(&t) {
                     Ok(msg) => handle_agent_msg(&s, id, msg),
-                    Err(e) => tracing::debug!(client = %id, "bad agent message: {e}"),
+                    Err(e) => tracing::debug!(host = %id, "bad agent message: {e}"),
                 },
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => {}
@@ -390,7 +385,7 @@ async fn agent_session(s: AppState, mut socket: WebSocket) {
     s.hub().agent_disconnected(id, conn_id, Utc::now());
 }
 
-fn handle_agent_msg(s: &AppState, id: ClientId, msg: AgentMsg) {
+fn handle_agent_msg(s: &AppState, id: HostId, msg: AgentMsg) {
     let mut hub = s.hub();
     // Kept while pending too: the agent reports its screen once per connection, and approval
     // doesn't reconnect it.
@@ -402,7 +397,7 @@ fn handle_agent_msg(s: &AppState, id: ClientId, msg: AgentMsg) {
     }
     match msg {
         AgentMsg::ActionResult { result } => hub.agent_result(id, result),
-        AgentMsg::RunComplete { timer_id, run_id } => hub.agent_run_complete(id, timer_id, run_id, Utc::now()),
+        AgentMsg::RunComplete { task_id, run_id } => hub.agent_run_complete(id, task_id, run_id, Utc::now()),
         AgentMsg::Screen { .. } | AgentMsg::Hello { .. } => {}
     }
 }

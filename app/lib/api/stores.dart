@@ -126,20 +126,20 @@ class DeckStore extends _LiveSocket {
   final String token;
 
   /// Insertion-ordered so cards keep their position.
-  final timers = <String, TimerDef>{};
+  final tasks = <String, TaskDef>{};
 
-  /// Shared run of each timer, followed by every client without its own copy.
-  final runs = <String, TimerRun>{};
+  /// Shared run of each task, followed by every host without its own copy.
+  final runs = <String, TaskRun>{};
 
-  /// Copies of a timer's run that a client follows on its own: client id -> timer id -> run.
-  final clientRuns = <String, Map<String, TimerRun>>{};
-  final clients = <String, ClientView>{};
+  /// Copies of a task's run that a host follows on its own: host id -> task id -> run.
+  final hostRuns = <String, Map<String, TaskRun>>{};
+  final hosts = <String, HostView>{};
 
-  /// The run [clientId] follows for [timerId].
-  TimerRun? runFor(String clientId, String timerId) => clientRuns[clientId]?[timerId] ?? runs[timerId];
+  /// The run [hostId] follows for [taskId].
+  TaskRun? runFor(String hostId, String taskId) => hostRuns[hostId]?[taskId] ?? runs[taskId];
 
-  /// How many clients follow their own copy of [timerId]'s run.
-  int separateCount(String timerId) => clientRuns.values.where((m) => m.containsKey(timerId)).length;
+  /// How many hosts follow their own copy of [taskId]'s run.
+  int separateCount(String taskId) => hostRuns.values.where((m) => m.containsKey(taskId)).length;
 
   @override
   Uri get uri => Uri.parse('ws://$server/api/admin/ws');
@@ -151,57 +151,57 @@ class DeckStore extends _LiveSocket {
   void onEvent(Map<String, dynamic> ev) {
     switch (ev['type']) {
       case 'snapshot':
-        timers
+        tasks
           ..clear()
           ..addEntries([
-            for (final t in ev['timers'] as List)
-              MapEntry((t as Map<String, dynamic>)['id'] as String, TimerDef.fromJson(t)),
+            for (final t in ev['tasks'] as List)
+              MapEntry((t as Map<String, dynamic>)['id'] as String, TaskDef.fromJson(t)),
           ]);
         runs
           ..clear()
           ..addEntries([
             for (final r in ev['runs'] as List)
-              MapEntry((r as Map<String, dynamic>)['timer_id'] as String, TimerRun.fromJson(r)),
+              MapEntry((r as Map<String, dynamic>)['task_id'] as String, TaskRun.fromJson(r)),
           ]);
-        clientRuns.clear();
-        // Absent from servers older than per-client runs.
-        for (final cr in ev['client_runs'] as List? ?? const []) {
-          _setClientRun(cr as Map<String, dynamic>);
+        hostRuns.clear();
+        // Absent from servers older than per-host runs.
+        for (final cr in ev['host_runs'] as List? ?? const []) {
+          _setHostRun(cr as Map<String, dynamic>);
         }
-        clients
+        hosts
           ..clear()
           ..addEntries([
-            for (final c in ev['clients'] as List)
-              MapEntry((c as Map<String, dynamic>)['id'] as String, ClientView.fromJson(c)),
+            for (final c in ev['hosts'] as List)
+              MapEntry((c as Map<String, dynamic>)['id'] as String, HostView.fromJson(c)),
           ]);
-      case 'timer_updated':
-        final t = TimerDef.fromJson(ev['timer'] as Map<String, dynamic>);
-        timers[t.id] = t;
-        runs[t.id] = TimerRun.fromJson(ev['run'] as Map<String, dynamic>);
-      case 'timer_deleted':
-        timers.remove(ev['id']);
+      case 'task_updated':
+        final t = TaskDef.fromJson(ev['task'] as Map<String, dynamic>);
+        tasks[t.id] = t;
+        runs[t.id] = TaskRun.fromJson(ev['run'] as Map<String, dynamic>);
+      case 'task_deleted':
+        tasks.remove(ev['id']);
         runs.remove(ev['id']);
       case 'run_update':
-        final r = TimerRun.fromJson(ev['run'] as Map<String, dynamic>);
-        runs[r.timerId] = r;
-      case 'client_run_update':
-        _setClientRun(ev);
-      case 'client_run_removed':
-        final id = ev['client_id'] as String;
-        clientRuns[id]?.remove(ev['timer_id']);
-        if (clientRuns[id]?.isEmpty ?? false) clientRuns.remove(id);
-      case 'client_updated':
-        final c = ClientView.fromJson(ev['client'] as Map<String, dynamic>);
-        clients[c.id] = c;
-      case 'client_deleted':
-        clients.remove(ev['id']);
-        clientRuns.remove(ev['id']);
+        final r = TaskRun.fromJson(ev['run'] as Map<String, dynamic>);
+        runs[r.taskId] = r;
+      case 'host_run_update':
+        _setHostRun(ev);
+      case 'host_run_removed':
+        final id = ev['host_id'] as String;
+        hostRuns[id]?.remove(ev['task_id']);
+        if (hostRuns[id]?.isEmpty ?? false) hostRuns.remove(id);
+      case 'host_updated':
+        final c = HostView.fromJson(ev['host'] as Map<String, dynamic>);
+        hosts[c.id] = c;
+      case 'host_deleted':
+        hosts.remove(ev['id']);
+        hostRuns.remove(ev['id']);
     }
   }
 
-  void _setClientRun(Map<String, dynamic> j) {
-    final r = TimerRun.fromJson(j['run'] as Map<String, dynamic>);
-    (clientRuns[j['client_id'] as String] ??= {})[r.timerId] = r;
+  void _setHostRun(Map<String, dynamic> j) {
+    final r = TaskRun.fromJson(j['run'] as Map<String, dynamic>);
+    (hostRuns[j['host_id'] as String] ??= {})[r.taskId] = r;
   }
 }
 
@@ -213,10 +213,10 @@ class AgentStore extends _LiveSocket {
 
   final int port;
   AgentStatus status = AgentStatus.disconnected;
-  String? clientId;
+  String? hostId;
   String name = '';
-  List<TimerDef> timers = [];
-  Map<String, TimerRun> runs = {};
+  List<TaskDef> tasks = [];
+  Map<String, TaskRun> runs = {};
 
   @override
   Uri get uri => Uri.parse('ws://127.0.0.1:$port');
@@ -225,11 +225,9 @@ class AgentStore extends _LiveSocket {
   void onEvent(Map<String, dynamic> ev) {
     if (ev['type'] != 'state') return;
     status = AgentStatus.values.byName(ev['status'] as String);
-    clientId = ev['client_id'] as String?;
+    hostId = ev['host_id'] as String?;
     name = ev['name'] as String;
-    timers = [for (final t in ev['timers'] as List) TimerDef.fromJson(t as Map<String, dynamic>)];
-    runs = {
-      for (final r in ev['runs'] as List) (r as Map<String, dynamic>)['timer_id'] as String: TimerRun.fromJson(r),
-    };
+    tasks = [for (final t in ev['tasks'] as List) TaskDef.fromJson(t as Map<String, dynamic>)];
+    runs = {for (final r in ev['runs'] as List) (r as Map<String, dynamic>)['task_id'] as String: TaskRun.fromJson(r)};
   }
 }

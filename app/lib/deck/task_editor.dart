@@ -9,17 +9,17 @@ enum _Type { countdown, atTime }
 enum _RepeatChoice { once, daily, weekdays, days }
 
 /// Create/edit dialog from docs/design "configure idea": when on the left, actions on the right.
-class TimerEditor extends StatefulWidget {
-  const TimerEditor({super.key, this.initial, required this.clients, required this.onTestRun});
-  final TimerDef? initial;
-  final List<ClientView> clients;
-  final Future<void> Function(String clientId, List<TimerAction> actions) onTestRun;
+class TaskEditor extends StatefulWidget {
+  const TaskEditor({super.key, this.initial, required this.hosts, required this.onTestRun});
+  final TaskDef? initial;
+  final List<HostView> hosts;
+  final Future<void> Function(String hostId, List<TaskAction> actions) onTestRun;
 
   @override
-  State<TimerEditor> createState() => _TimerEditorState();
+  State<TaskEditor> createState() => _TaskEditorState();
 }
 
-class _TimerEditorState extends State<TimerEditor> {
+class _TaskEditorState extends State<TaskEditor> {
   late final _name = TextEditingController(text: widget.initial?.name ?? '');
   _Type _type = _Type.countdown;
   late final _h = TextEditingController();
@@ -29,7 +29,7 @@ class _TimerEditorState extends State<TimerEditor> {
   late final _atM = TextEditingController(text: '00');
   _RepeatChoice _repeat = _RepeatChoice.weekdays;
   Set<Weekday> _days = {Weekday.mon};
-  late final List<TimerAction> _actions = [...?widget.initial?.actions];
+  late final List<TaskAction> _actions = [...?widget.initial?.actions];
   late bool _focusOnFire = widget.initial?.focusOnFire ?? true;
   String? _error;
   String? _testStatus;
@@ -76,11 +76,11 @@ class _TimerEditorState extends State<TimerEditor> {
   int _num(TextEditingController c) => int.tryParse(c.text) ?? 0;
 
   /// Validate and build the definition, or set [_error].
-  TimerDef? _build() {
+  TaskDef? _build() {
     String? err;
     final name = _name.text.trim();
-    late TimerKind kind;
-    if (name.isEmpty) err = 'Give the timer a name.';
+    late TaskKind kind;
+    if (name.isEmpty) err = 'Give the task a name.';
     if (_type == _Type.countdown) {
       final d = Duration(hours: _num(_h), minutes: _num(_m), seconds: _num(_s));
       if (d == Duration.zero) err ??= 'Duration must be longer than zero.';
@@ -104,26 +104,26 @@ class _TimerEditorState extends State<TimerEditor> {
         case CommandAction(:final cmd) when cmd.trim().isEmpty:
           err ??= 'Commands cannot be empty.';
         case SoundAction(:final sound) when !bundledSounds.contains(sound) && !sound.startsWith('/'):
-          err ??= 'Custom sounds need an absolute file path on the client.';
+          err ??= 'Custom sounds need an absolute file path on the host.';
         default:
       }
     }
     setState(() => _error = err);
     if (err != null) return null;
-    return TimerDef(id: widget.initial?.id ?? '', name: name, kind: kind, actions: _actions, focusOnFire: _focusOnFire);
+    return TaskDef(id: widget.initial?.id ?? '', name: name, kind: kind, actions: _actions, focusOnFire: _focusOnFire);
   }
 
-  Future<void> _testRun(ClientView client) async {
-    setState(() => _testStatus = 'Sending to ${client.name}…');
+  Future<void> _testRun(HostView host) async {
+    setState(() => _testStatus = 'Sending to ${host.name}…');
     try {
-      await widget.onTestRun(client.id, _actions);
-      setState(() => _testStatus = 'Sent to ${client.name}. Result appears on its card.');
+      await widget.onTestRun(host.id, _actions);
+      setState(() => _testStatus = 'Sent to ${host.name}. Result appears on its card.');
     } on Object catch (e) {
       setState(() => _testStatus = 'Test run failed: $e');
     }
   }
 
-  void _update(int i, TimerAction a) => setState(() => _actions[i] = a);
+  void _update(int i, TaskAction a) => setState(() => _actions[i] = a);
 
   void _save() {
     final def = _build();
@@ -144,7 +144,7 @@ class _TimerEditorState extends State<TimerEditor> {
                 tooltip: 'Cancel',
                 onPressed: () => Navigator.pop(context),
               ),
-              title: Text(widget.initial == null ? 'New timer' : 'Edit timer'),
+              title: Text(widget.initial == null ? 'New task' : 'Edit task'),
               actions: [
                 TextButton(onPressed: _save, child: const Text('Save')),
                 const SizedBox(width: 8),
@@ -231,7 +231,7 @@ class _TimerEditorState extends State<TimerEditor> {
     return ListView(
       padding: EdgeInsets.all(_compact ? 20 : 32),
       children: [
-        _heading('1 · WHEN', widget.initial == null ? 'New timer' : 'Edit timer'),
+        _heading('1 · WHEN', widget.initial == null ? 'New task' : 'Edit task'),
         _label('Name'),
         TextField(controller: _name, autofocus: widget.initial == null),
         _label('Type'),
@@ -303,7 +303,7 @@ class _TimerEditorState extends State<TimerEditor> {
           controlAffinity: ListTileControlAffinity.leading,
           title: const Text('Bring client display to front', style: TextStyle(fontSize: 13)),
           subtitle: const Text(
-            'When the timer fires, client displays pop to the front of the screen, even from the system '
+            'When the task fires, client displays pop to the front of the screen, even from the system '
             'tray. Otherwise they stay where they are, possibly hidden behind other windows or in the tray.',
             style: TextStyle(color: Palette.muted, fontSize: 12),
           ),
@@ -313,7 +313,7 @@ class _TimerEditorState extends State<TimerEditor> {
   }
 
   Widget _thenPane() {
-    final canTest = widget.clients.isNotEmpty && _actions.isNotEmpty;
+    final canTest = widget.hosts.isNotEmpty && _actions.isNotEmpty;
     return Padding(
       padding: EdgeInsets.all(_compact ? 20 : 32),
       child: Column(
@@ -323,11 +323,11 @@ class _TimerEditorState extends State<TimerEditor> {
             children: [
               Expanded(child: _heading('2 · THEN DO', 'On finish')),
               Tooltip(
-                message: widget.clients.isEmpty ? 'No approved client is online' : 'Run these actions on a client now',
-                child: PopupMenuButton<ClientView>(
+                message: widget.hosts.isEmpty ? 'No approved host is online' : 'Run these actions on a host now',
+                child: PopupMenuButton<HostView>(
                   enabled: canTest,
                   onSelected: _testRun,
-                  itemBuilder: (_) => [for (final c in widget.clients) PopupMenuItem(value: c, child: Text(c.name))],
+                  itemBuilder: (_) => [for (final c in widget.hosts) PopupMenuItem(value: c, child: Text(c.name))],
                   child: IgnorePointer(
                     child: OutlinedButton(onPressed: canTest ? () {} : null, child: const Text('▶ Test run')),
                   ),
@@ -352,7 +352,7 @@ class _TimerEditorState extends State<TimerEditor> {
                   const Padding(
                     padding: EdgeInsets.only(bottom: 16),
                     child: Text(
-                      'Actions run on every client this timer is assigned to.',
+                      'Actions run on every host this task is assigned to.',
                       style: TextStyle(color: Palette.muted),
                     ),
                   ),
@@ -375,31 +375,27 @@ class _TimerEditorState extends State<TimerEditor> {
                     children: [
                       _AddButton(
                         '+ Sound',
-                        () => setState(() => _actions.add(TimerAction(kind: const SoundAction(sound: 'gong')))),
+                        () => setState(() => _actions.add(TaskAction(kind: const SoundAction(sound: 'gong')))),
                       ),
                       _AddButton(
                         '+ Command',
                         () => setState(
-                          () =>
-                              _actions.add(TimerAction(kind: const CommandAction(''), mode: ActionMode.afterPrevious)),
+                          () => _actions.add(TaskAction(kind: const CommandAction(''), mode: ActionMode.afterPrevious)),
                         ),
                       ),
-                      _AddButton(
-                        '+ Log in',
-                        () => setState(() => _actions.add(TimerAction(kind: const LoginAction()))),
-                      ),
+                      _AddButton('+ Log in', () => setState(() => _actions.add(TaskAction(kind: const LoginAction())))),
                       _AddButton(
                         '+ Log out',
-                        () => setState(() => _actions.add(TimerAction(kind: const LogoutAction()))),
+                        () => setState(() => _actions.add(TaskAction(kind: const LogoutAction()))),
                       ),
-                      _AddButton('+ Lock', () => setState(() => _actions.add(TimerAction(kind: const LockAction())))),
+                      _AddButton('+ Lock', () => setState(() => _actions.add(TaskAction(kind: const LockAction())))),
                       _AddButton(
                         '+ Unlock',
-                        () => setState(() => _actions.add(TimerAction(kind: const UnlockAction()))),
+                        () => setState(() => _actions.add(TaskAction(kind: const UnlockAction()))),
                       ),
                       _AddButton(
                         '+ Shut down',
-                        () => setState(() => _actions.add(TimerAction(kind: const ShutdownAction()))),
+                        () => setState(() => _actions.add(TaskAction(kind: const ShutdownAction()))),
                       ),
                     ],
                   ),
@@ -419,7 +415,7 @@ class _TimerEditorState extends State<TimerEditor> {
               children: [
                 OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
                 const SizedBox(width: 10),
-                FilledButton(onPressed: _save, child: const Text('Save timer')),
+                FilledButton(onPressed: _save, child: const Text('Save task')),
               ],
             ),
         ],
@@ -511,10 +507,10 @@ class _ActionStep extends StatelessWidget {
     required this.onMoveUp,
   });
   final int index;
-  final TimerAction action;
+  final TaskAction action;
   final bool isLast;
   final bool compact;
-  final ValueChanged<TimerAction> onChanged;
+  final ValueChanged<TaskAction> onChanged;
   final VoidCallback onRemove;
   final VoidCallback? onMoveUp;
 
@@ -624,14 +620,14 @@ class _ActionStep extends StatelessWidget {
                           ),
                         ),
                         LoginAction() => const _BuiltInNote(
-                          'Logs in with the login set up on the client. Skipped if someone is already logged in.',
+                          'Logs in with the login set up on the host. Skipped if someone is already logged in.',
                         ),
                         LogoutAction() => const _BuiltInNote(
                           'Logs out whoever is on the screen. Skipped if nobody is logged in.',
                         ),
                         LockAction() => const _BuiltInNote('Locks the screen. Skipped if nobody is logged in.'),
-                        UnlockAction() => const _BuiltInNote('Unlocks every locked session on the client.'),
-                        ShutdownAction() => const _BuiltInNote('Shuts the client down.'),
+                        UnlockAction() => const _BuiltInNote('Unlocks every locked session on the host.'),
+                        ShutdownAction() => const _BuiltInNote('Shuts the host down.'),
                       },
                     ],
                   ),
@@ -720,7 +716,7 @@ class _SoundFields extends StatelessWidget {
             TextFormField(
               initialValue: sound.sound,
               style: const TextStyle(fontFamily: monoFamily, fontSize: 13),
-              decoration: const InputDecoration(hintText: 'Absolute path on the client, e.g. /usr/share/sounds/…'),
+              decoration: const InputDecoration(hintText: 'Absolute path on the host, e.g. /usr/share/sounds/…'),
               onChanged: (v) => onChanged(_with(name: v)),
             ),
           ],

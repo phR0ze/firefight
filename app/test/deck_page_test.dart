@@ -26,7 +26,7 @@ void main() {
     await tester.tap(find.text('Settings'));
     expect(settingsOpened, isTrue);
 
-    // Dispose the deck so its reconnect timer is cancelled.
+    // Dispose the deck so its reconnect task is cancelled.
     await tester.pumpWidget(const SizedBox());
   });
 }

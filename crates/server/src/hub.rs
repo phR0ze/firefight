@@ -1,4 +1,4 @@
-//! In-memory coordinator: owns the store, timer runs and live connections, and
+//! In-memory coordinator: owns the store, task runs and live connections, and
 //! fans state changes out to the control deck and to agents.
 
 use std::collections::{HashMap, HashSet};
@@ -6,17 +6,16 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Local, Utc};
 use firefight_core::model::{
-    Action, ActionResult, ClientId, ClientOp, ClientStatus, ClientView, Repeat, RunId, ScreenState, TimerDef, TimerId,
-    TimerKind,
+    Action, ActionResult, HostId, HostOp, HostStatus, HostView, Repeat, RunId, ScreenState, TaskDef, TaskId, TaskKind,
 };
-use firefight_core::protocol::{AdminEvent, ClientRun, ServerMsg};
-use firefight_core::run::{RunState, TimerRun};
+use firefight_core::protocol::{AdminEvent, HostRun, ServerMsg};
+use firefight_core::run::{RunState, TaskRun};
 use firefight_core::schedule::next_occurrence;
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
 use crate::config::Resolved;
-use crate::store::{ClientRecord, Store, hash_token, new_token, token_matches, token_matches_plain};
+use crate::store::{HostRecord, Store, hash_token, new_token, token_matches, token_matches_plain};
 
 pub type AgentTx = mpsc::UnboundedSender<ServerMsg>;
 
@@ -27,18 +26,18 @@ struct Conn {
 
 pub struct Hub {
     store: Store,
-    /// Shared run of each timer, followed by every assigned client without its own copy.
-    runs: HashMap<TimerId, TimerRun>,
-    /// Copies of a timer's run that a client follows on its own, made when the timers of one
-    /// client are controlled from its card. Resetting from the deck drops them.
-    detached: HashMap<(TimerId, ClientId), TimerRun>,
-    agents: HashMap<ClientId, Conn>,
+    /// Shared run of each task, followed by every assigned host without its own copy.
+    runs: HashMap<TaskId, TaskRun>,
+    /// Copies of a task's run that a host follows on its own, made when the tasks of one
+    /// host are controlled from its card. Resetting from the deck drops them.
+    detached: HashMap<(TaskId, HostId), TaskRun>,
+    agents: HashMap<HostId, Conn>,
     /// The session on each connected agent's screen, for agents that report it.
-    screens: HashMap<ClientId, ScreenState>,
-    last_results: HashMap<ClientId, ActionResult>,
-    /// Clients that finished all actions of a run, keyed by timer and the client whose copy it
+    screens: HashMap<HostId, ScreenState>,
+    last_results: HashMap<HostId, ActionResult>,
+    /// Hosts that finished all actions of a run, keyed by task and the host whose copy it
     /// is (`None` for the shared run).
-    completed: HashMap<(TimerId, Option<ClientId>), (RunId, HashSet<ClientId>)>,
+    completed: HashMap<(TaskId, Option<HostId>), (RunId, HashSet<HostId>)>,
     /// Shared key that auto-approves agents presenting it.
     enroll_key: Option<String>,
     admin_tx: broadcast::Sender<AdminEvent>,
@@ -46,24 +45,24 @@ pub struct Hub {
 
 /// Result of an agent's `Hello`.
 pub enum HelloOutcome {
-    Accepted { client_id: ClientId, conn_id: Uuid, rx: mpsc::UnboundedReceiver<ServerMsg> },
+    Accepted { host_id: HostId, conn_id: Uuid, rx: mpsc::UnboundedReceiver<ServerMsg> },
     Rejected(String),
 }
 
-/// Duration a timer resets to when idle.
-fn base_total_ms(def: &TimerDef) -> u64 {
+/// Duration a task resets to when idle.
+fn base_total_ms(def: &TaskDef) -> u64 {
     match def.kind {
-        TimerKind::Countdown { duration_secs } => duration_secs * 1000,
-        TimerKind::AtTime { .. } => 0,
+        TaskKind::Countdown { duration_secs } => duration_secs * 1000,
+        TaskKind::AtTime { .. } => 0,
     }
 }
 
-fn next_at(def: &TimerDef, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn next_at(def: &TaskDef, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     match &def.kind {
-        TimerKind::AtTime { time, repeat } => {
+        TaskKind::AtTime { time, repeat } => {
             next_occurrence(*time, repeat, &now.with_timezone(&Local)).map(|t| t.with_timezone(&Utc))
         }
-        TimerKind::Countdown { .. } => None,
+        TaskKind::Countdown { .. } => None,
     }
 }
 
@@ -71,24 +70,24 @@ fn next_at(def: &TimerDef, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
 const MAX_SET_SECS: u64 = 100 * 3600 - 1;
 
 /// Apply a control operation to one run of `def`.
-fn apply(def: &TimerDef, run: &mut TimerRun, op: Control, now: DateTime<Utc>) -> Result<()> {
+fn apply(def: &TaskDef, run: &mut TaskRun, op: Control, now: DateTime<Utc>) -> Result<()> {
     let total = base_total_ms(def);
-    let at_time = matches!(def.kind, TimerKind::AtTime { .. });
+    let at_time = matches!(def.kind, TaskKind::AtTime { .. });
     match op {
         Control::Start if at_time => {
             if run.state != RunState::Idle {
-                bail!("timer is already {:?}", run.state);
+                bail!("task is already {:?}", run.state);
             }
-            let at = next_at(def, now).ok_or_else(|| anyhow!("timer has no upcoming occurrence"))?;
+            let at = next_at(def, now).ok_or_else(|| anyhow!("task has no upcoming occurrence"))?;
             run.arm(at, now);
         }
         Control::Start => run.start(now)?,
-        Control::Pause if at_time => bail!("scheduled timers cannot be paused"),
+        Control::Pause if at_time => bail!("scheduled tasks cannot be paused"),
         Control::Pause => run.pause(now)?,
         Control::Add { secs } => run.add(secs * 1000, now),
-        Control::Subtract { .. } if at_time => bail!("scheduled timers cannot be shortened"),
+        Control::Subtract { .. } if at_time => bail!("scheduled tasks cannot be shortened"),
         Control::Subtract { secs } => run.subtract(secs.saturating_mul(1000), now)?,
-        Control::Set { .. } if at_time => bail!("scheduled timers fire at a fixed time"),
+        Control::Set { .. } if at_time => bail!("scheduled tasks fire at a fixed time"),
         Control::Set { secs } if secs == 0 || secs > MAX_SET_SECS => {
             bail!("time left must be between 1 second and {} hours", MAX_SET_SECS / 3600)
         }
@@ -97,8 +96,8 @@ fn apply(def: &TimerDef, run: &mut TimerRun, op: Control, now: DateTime<Utc>) ->
         // Resetting a firing run cuts it short, ending it the same way it ends on its own.
         Control::Reset | Control::Dismiss => {
             run.dismiss(total)?;
-            // Repeating scheduled timers re-arm for their next occurrence.
-            if let TimerKind::AtTime { repeat, .. } = &def.kind
+            // Repeating scheduled tasks re-arm for their next occurrence.
+            if let TaskKind::AtTime { repeat, .. } = &def.kind
                 && *repeat != Repeat::Once
                 && let Some(at) = next_at(def, now)
             {
@@ -123,16 +122,16 @@ impl Hub {
             enroll_key: None,
             admin_tx,
         };
-        let defs = hub.store.data.timers.clone();
+        let defs = hub.store.data.tasks.clone();
         for def in &defs {
             hub.runs.insert(def.id, hub.initial_run(def, now));
         }
         hub
     }
 
-    /// Countdowns start idle; `AtTime` timers are armed for their next occurrence.
-    fn initial_run(&self, def: &TimerDef, now: DateTime<Utc>) -> TimerRun {
-        let mut run = TimerRun::idle(def.id, base_total_ms(def));
+    /// Countdowns start idle; `AtTime` tasks are armed for their next occurrence.
+    fn initial_run(&self, def: &TaskDef, now: DateTime<Utc>) -> TaskRun {
+        let mut run = TaskRun::idle(def.id, base_total_ms(def));
         if let Some(at) = next_at(def, now) {
             run.arm(at, now);
         }
@@ -149,35 +148,35 @@ impl Hub {
 
     pub fn snapshot(&self, now: DateTime<Utc>) -> AdminEvent {
         AdminEvent::Snapshot {
-            timers: self.store.data.timers.clone(),
-            runs: self.store.data.timers.iter().filter_map(|t| self.runs.get(&t.id).cloned()).collect(),
-            client_runs: self
+            tasks: self.store.data.tasks.clone(),
+            runs: self.store.data.tasks.iter().filter_map(|t| self.runs.get(&t.id).cloned()).collect(),
+            host_runs: self
                 .detached
                 .iter()
-                .map(|((_, client_id), run)| ClientRun { client_id: *client_id, run: run.clone() })
+                .map(|((_, host_id), run)| HostRun { host_id: *host_id, run: run.clone() })
                 .collect(),
-            clients: self.store.data.clients.iter().map(|c| self.client_view(c)).collect(),
+            hosts: self.store.data.hosts.iter().map(|c| self.host_view(c)).collect(),
             server_now: now,
         }
     }
 
-    fn client_view(&self, c: &ClientRecord) -> ClientView {
-        ClientView {
+    fn host_view(&self, c: &HostRecord) -> HostView {
+        HostView {
             id: c.id,
             name: c.name.clone(),
             hostname: c.hostname.clone(),
             status: c.status,
             online: self.agents.contains_key(&c.id),
             last_seen: c.last_seen,
-            assigned_timers: c.assigned_timers.clone(),
+            assigned_tasks: c.assigned_tasks.clone(),
             last_result: self.last_results.get(&c.id).cloned(),
             screen: self.screens.get(&c.id).cloned(),
         }
     }
 
-    fn emit_client(&self, id: ClientId) {
-        if let Some(c) = self.store.client(id) {
-            self.emit(AdminEvent::ClientUpdated { client: self.client_view(c) });
+    fn emit_host(&self, id: HostId) {
+        if let Some(c) = self.store.host(id) {
+            self.emit(AdminEvent::HostUpdated { host: self.host_view(c) });
         }
     }
 
@@ -187,102 +186,102 @@ impl Hub {
         }
     }
 
-    fn send_agent(&self, id: ClientId, msg: ServerMsg) {
+    fn send_agent(&self, id: HostId, msg: ServerMsg) {
         if let Some(conn) = self.agents.get(&id) {
             let _ = conn.tx.send(msg);
         }
     }
 
-    fn approved_clients_with(&self, timer_id: TimerId) -> impl Iterator<Item = &ClientRecord> {
+    fn approved_hosts_with(&self, task_id: TaskId) -> impl Iterator<Item = &HostRecord> {
         self.store
             .data
-            .clients
+            .hosts
             .iter()
-            .filter(move |c| c.status == ClientStatus::Approved && c.assigned_timers.contains(&timer_id))
+            .filter(move |c| c.status == HostStatus::Approved && c.assigned_tasks.contains(&task_id))
     }
 
-    /// Approved clients with the timer that follow its shared run.
-    fn shared_clients_with(&self, timer_id: TimerId) -> impl Iterator<Item = &ClientRecord> {
-        self.approved_clients_with(timer_id).filter(move |c| !self.detached.contains_key(&(timer_id, c.id)))
+    /// Approved hosts with the task that follow its shared run.
+    fn shared_hosts_with(&self, task_id: TaskId) -> impl Iterator<Item = &HostRecord> {
+        self.approved_hosts_with(task_id).filter(move |c| !self.detached.contains_key(&(task_id, c.id)))
     }
 
-    /// The run a client follows for a timer: its own copy, else the shared run.
-    fn run_for(&self, timer_id: TimerId, client: ClientId) -> Option<&TimerRun> {
-        self.detached.get(&(timer_id, client)).or_else(|| self.runs.get(&timer_id))
+    /// The run a host follows for a task: its own copy, else the shared run.
+    fn run_for(&self, task_id: TaskId, host: HostId) -> Option<&TaskRun> {
+        self.detached.get(&(task_id, host)).or_else(|| self.runs.get(&task_id))
     }
 
-    /// Clients following their own copy of a timer's run.
-    fn copies_of(&self, timer_id: TimerId) -> Vec<ClientId> {
-        self.detached.keys().filter(|(t, _)| *t == timer_id).map(|(_, c)| *c).collect()
+    /// Hosts following their own copy of a task's run.
+    fn copies_of(&self, task_id: TaskId) -> Vec<HostId> {
+        self.detached.keys().filter(|(t, _)| *t == task_id).map(|(_, c)| *c).collect()
     }
 
-    /// Send a client the full set of its assigned timers and their runs.
-    fn push_assigned(&self, id: ClientId, now: DateTime<Utc>) {
-        let Some(c) = self.store.client(id) else { return };
-        if c.status != ClientStatus::Approved {
+    /// Send a host the full set of its assigned tasks and their runs.
+    fn push_assigned(&self, id: HostId, now: DateTime<Utc>) {
+        let Some(c) = self.store.host(id) else { return };
+        if c.status != HostStatus::Approved {
             return;
         }
-        let timers: Vec<_> = c.assigned_timers.iter().filter_map(|t| self.store.timer(*t).cloned()).collect();
-        let runs = timers.iter().filter_map(|t| self.run_for(t.id, id).cloned()).collect();
-        self.send_agent(id, ServerMsg::Assigned { timers, runs, server_now: now });
+        let tasks: Vec<_> = c.assigned_tasks.iter().filter_map(|t| self.store.task(*t).cloned()).collect();
+        let runs = tasks.iter().filter_map(|t| self.run_for(t.id, id).cloned()).collect();
+        self.send_agent(id, ServerMsg::Assigned { tasks, runs, server_now: now });
     }
 
-    fn push_assigned_for_timer(&self, timer_id: TimerId, now: DateTime<Utc>) {
-        let ids: Vec<_> = self.approved_clients_with(timer_id).map(|c| c.id).collect();
+    fn push_assigned_for_task(&self, task_id: TaskId, now: DateTime<Utc>) {
+        let ids: Vec<_> = self.approved_hosts_with(task_id).map(|c| c.id).collect();
         for id in ids {
             self.push_assigned(id, now);
         }
     }
 
-    fn broadcast_run(&self, timer_id: TimerId, now: DateTime<Utc>) {
-        let Some(run) = self.runs.get(&timer_id) else { return };
+    fn broadcast_run(&self, task_id: TaskId, now: DateTime<Utc>) {
+        let Some(run) = self.runs.get(&task_id) else { return };
         self.emit(AdminEvent::RunUpdate { run: run.clone(), server_now: now });
-        for c in self.shared_clients_with(timer_id) {
+        for c in self.shared_hosts_with(task_id) {
             self.send_agent(c.id, ServerMsg::RunUpdate { run: run.clone(), server_now: now });
         }
     }
 
-    fn broadcast_detached(&self, timer_id: TimerId, client_id: ClientId, now: DateTime<Utc>) {
-        let Some(run) = self.detached.get(&(timer_id, client_id)) else { return };
-        self.emit(AdminEvent::ClientRunUpdate { client_id, run: run.clone(), server_now: now });
-        self.send_agent(client_id, ServerMsg::RunUpdate { run: run.clone(), server_now: now });
+    fn broadcast_detached(&self, task_id: TaskId, host_id: HostId, now: DateTime<Utc>) {
+        let Some(run) = self.detached.get(&(task_id, host_id)) else { return };
+        self.emit(AdminEvent::HostRunUpdate { host_id, run: run.clone(), server_now: now });
+        self.send_agent(host_id, ServerMsg::RunUpdate { run: run.clone(), server_now: now });
     }
 
-    /// Put a client back on a timer's shared run. Returns whether it had its own copy.
-    fn drop_detached(&mut self, timer_id: TimerId, client_id: ClientId, now: DateTime<Utc>) -> bool {
-        if self.detached.remove(&(timer_id, client_id)).is_none() {
+    /// Put a host back on a task's shared run. Returns whether it had its own copy.
+    fn drop_detached(&mut self, task_id: TaskId, host_id: HostId, now: DateTime<Utc>) -> bool {
+        if self.detached.remove(&(task_id, host_id)).is_none() {
             return false;
         }
-        self.emit(AdminEvent::ClientRunRemoved { client_id, timer_id });
-        if let Some(run) = self.runs.get(&timer_id) {
-            self.send_agent(client_id, ServerMsg::RunUpdate { run: run.clone(), server_now: now });
+        self.emit(AdminEvent::HostRunRemoved { host_id, task_id });
+        if let Some(run) = self.runs.get(&task_id) {
+            self.send_agent(host_id, ServerMsg::RunUpdate { run: run.clone(), server_now: now });
         }
         true
     }
 
-    /// A client's copy that is idle while the shared run is idle too is no longer needed, unless
+    /// A host's copy that is idle while the shared run is idle too is no longer needed, unless
     /// `keep_changed` and its time was changed to differ from the shared run's.
-    fn maybe_rejoin(&mut self, timer_id: TimerId, client_id: ClientId, keep_changed: bool, now: DateTime<Utc>) {
-        let (Some(copy), Some(shared)) = (self.detached.get(&(timer_id, client_id)), self.runs.get(&timer_id)) else {
+    fn maybe_rejoin(&mut self, task_id: TaskId, host_id: HostId, keep_changed: bool, now: DateTime<Utc>) {
+        let (Some(copy), Some(shared)) = (self.detached.get(&(task_id, host_id)), self.runs.get(&task_id)) else {
             return;
         };
         let idle = copy.state == RunState::Idle && shared.state == RunState::Idle;
         if idle && !(keep_changed && copy.remaining_ms != shared.remaining_ms) {
-            self.drop_detached(timer_id, client_id, now);
+            self.drop_detached(task_id, host_id, now);
         }
     }
 
-    // ---- timers -------------------------------------------------------------
+    // ---- tasks -------------------------------------------------------------
 
-    pub fn timers(&self) -> &[TimerDef] {
-        &self.store.data.timers
+    pub fn tasks(&self) -> &[TaskDef] {
+        &self.store.data.tasks
     }
 
-    /// Create or replace a timer definition. Its run is reset.
-    pub fn upsert_timer(&mut self, def: TimerDef, now: DateTime<Utc>) -> TimerDef {
-        match self.store.data.timers.iter_mut().find(|t| t.id == def.id) {
+    /// Create or replace a task definition. Its run is reset.
+    pub fn upsert_task(&mut self, def: TaskDef, now: DateTime<Utc>) -> TaskDef {
+        match self.store.data.tasks.iter_mut().find(|t| t.id == def.id) {
             Some(existing) => *existing = def.clone(),
-            None => self.store.data.timers.push(def.clone()),
+            None => self.store.data.tasks.push(def.clone()),
         }
         self.save();
         let run = self.initial_run(&def, now);
@@ -290,39 +289,39 @@ impl Hub {
         for c in self.copies_of(def.id) {
             self.drop_detached(def.id, c, now);
         }
-        self.emit(AdminEvent::TimerUpdated { timer: def.clone(), run });
-        self.push_assigned_for_timer(def.id, now);
+        self.emit(AdminEvent::TaskUpdated { task: def.clone(), run });
+        self.push_assigned_for_task(def.id, now);
         def
     }
 
-    pub fn delete_timer(&mut self, id: TimerId, now: DateTime<Utc>) -> Result<()> {
-        let before = self.store.data.timers.len();
-        self.store.data.timers.retain(|t| t.id != id);
-        if self.store.data.timers.len() == before {
-            bail!("no such timer");
+    pub fn delete_task(&mut self, id: TaskId, now: DateTime<Utc>) -> Result<()> {
+        let before = self.store.data.tasks.len();
+        self.store.data.tasks.retain(|t| t.id != id);
+        if self.store.data.tasks.len() == before {
+            bail!("no such task");
         }
-        let affected: Vec<_> = self.approved_clients_with(id).map(|c| c.id).collect();
+        let affected: Vec<_> = self.approved_hosts_with(id).map(|c| c.id).collect();
         for c in self.copies_of(id) {
             self.drop_detached(id, c, now);
         }
-        for c in &mut self.store.data.clients {
-            c.assigned_timers.retain(|t| *t != id);
+        for c in &mut self.store.data.hosts {
+            c.assigned_tasks.retain(|t| *t != id);
         }
         self.save();
         self.runs.remove(&id);
-        self.emit(AdminEvent::TimerDeleted { id });
+        self.emit(AdminEvent::TaskDeleted { id });
         for c in affected {
             self.push_assigned(c, now);
-            self.emit_client(c);
+            self.emit_host(c);
         }
         Ok(())
     }
 
-    /// Apply a control operation from the deck to every client with the timer. Resetting puts
-    /// clients following their own copy back on the shared run; starting, pausing and dismissing
+    /// Apply a control operation from the deck to every host with the task. Resetting puts
+    /// hosts following their own copy back on the shared run; starting, pausing and dismissing
     /// apply to those copies in place.
-    pub fn control(&mut self, id: TimerId, op: Control, now: DateTime<Utc>) -> Result<TimerRun> {
-        let def = self.store.timer(id).cloned().ok_or_else(|| anyhow!("no such timer"))?;
+    pub fn control(&mut self, id: TaskId, op: Control, now: DateTime<Utc>) -> Result<TaskRun> {
+        let def = self.store.task(id).cloned().ok_or_else(|| anyhow!("no such task"))?;
         let copies = self.copies_of(id);
         let shared = self.control_shared(id, op, now);
         let mut copies_done = false;
@@ -341,84 +340,83 @@ impl Hub {
         Ok(self.runs[&id].clone())
     }
 
-    /// Apply a control operation to a timer's shared run and broadcast the result.
-    fn control_shared(&mut self, id: TimerId, op: Control, now: DateTime<Utc>) -> Result<()> {
-        let def = self.store.timer(id).cloned().ok_or_else(|| anyhow!("no such timer"))?;
-        let run = self.runs.get_mut(&id).ok_or_else(|| anyhow!("no such timer"))?;
+    /// Apply a control operation to a task's shared run and broadcast the result.
+    fn control_shared(&mut self, id: TaskId, op: Control, now: DateTime<Utc>) -> Result<()> {
+        let def = self.store.task(id).cloned().ok_or_else(|| anyhow!("no such task"))?;
+        let run = self.runs.get_mut(&id).ok_or_else(|| anyhow!("no such task"))?;
         let run_id = run.run_id;
         apply(&def, run, op, now)?;
         if let Control::Reset | Control::Dismiss = op {
-            for c in self.shared_clients_with(id) {
-                self.send_agent(c.id, ServerMsg::Dismissed { timer_id: id, run_id });
+            for c in self.shared_hosts_with(id) {
+                self.send_agent(c.id, ServerMsg::Dismissed { task_id: id, run_id });
             }
         }
         self.broadcast_run(id, now);
-        // Clients waiting on an idle copy rejoin once the shared run is idle too.
+        // Hosts waiting on an idle copy rejoin once the shared run is idle too.
         for c in self.copies_of(id) {
             self.maybe_rejoin(id, c, true, now);
         }
         Ok(())
     }
 
-    /// Apply a control operation to one client's copy of a timer's run.
-    fn control_detached(&mut self, def: &TimerDef, client: ClientId, op: Control, now: DateTime<Utc>) -> Result<()> {
-        let run = self.detached.get_mut(&(def.id, client)).ok_or_else(|| anyhow!("no such run"))?;
+    /// Apply a control operation to one host's copy of a task's run.
+    fn control_detached(&mut self, def: &TaskDef, host: HostId, op: Control, now: DateTime<Utc>) -> Result<()> {
+        let run = self.detached.get_mut(&(def.id, host)).ok_or_else(|| anyhow!("no such run"))?;
         let run_id = run.run_id;
         apply(def, run, op, now)?;
         if let Control::Reset | Control::Dismiss = op {
-            self.send_agent(client, ServerMsg::Dismissed { timer_id: def.id, run_id });
+            self.send_agent(host, ServerMsg::Dismissed { task_id: def.id, run_id });
         }
-        self.broadcast_detached(def.id, client, now);
+        self.broadcast_detached(def.id, host, now);
         let keep_changed = !matches!(op, Control::Reset | Control::Dismiss);
-        self.maybe_rejoin(def.id, client, keep_changed, now);
+        self.maybe_rejoin(def.id, host, keep_changed, now);
         Ok(())
     }
 
     /// Move every due run to `Firing`. Called periodically by the engine.
     pub fn tick(&mut self, now: DateTime<Utc>) {
-        let due: Vec<_> = self.runs.values().filter(|r| r.is_due(now)).map(|r| r.timer_id).collect();
+        let due: Vec<_> = self.runs.values().filter(|r| r.is_due(now)).map(|r| r.task_id).collect();
         for id in due {
             if let Some(run) = self.runs.get_mut(&id) {
                 let _ = run.fire();
-                tracing::info!(timer = %id, run = %run.run_id, "timer fired");
+                tracing::info!(task = %id, run = %run.run_id, "task fired");
             }
             self.broadcast_run(id, now);
         }
         let due: Vec<_> = self.detached.iter().filter(|(_, r)| r.is_due(now)).map(|(k, _)| *k).collect();
-        for (id, client) in due {
-            if let Some(run) = self.detached.get_mut(&(id, client)) {
+        for (id, host) in due {
+            if let Some(run) = self.detached.get_mut(&(id, host)) {
                 let _ = run.fire();
-                tracing::info!(timer = %id, %client, run = %run.run_id, "client's timer fired");
+                tracing::info!(task = %id, %host, run = %run.run_id, "host's task fired");
             }
-            self.broadcast_detached(id, client, now);
+            self.broadcast_detached(id, host, now);
         }
-        // Also catches clients that disconnected or were unassigned mid-run.
+        // Also catches hosts that disconnected or were unassigned mid-run.
         self.auto_complete_all(now);
     }
 
-    /// A firing timer returns to idle on its own once every online client
-    /// following the run has finished its actions. `client` picks that client's
+    /// A firing task returns to idle on its own once every online host
+    /// following the run has finished its actions. `host` picks that host's
     /// copy of the run instead of the shared one.
-    fn auto_complete(&mut self, timer_id: TimerId, client: Option<ClientId>, now: DateTime<Utc>) {
-        let Some(def) = self.store.timer(timer_id).cloned() else { return };
-        let run = match client {
-            Some(c) => self.detached.get(&(timer_id, c)),
-            None => self.runs.get(&timer_id),
+    fn auto_complete(&mut self, task_id: TaskId, host: Option<HostId>, now: DateTime<Utc>) {
+        let Some(def) = self.store.task(task_id).cloned() else { return };
+        let run = match host {
+            Some(c) => self.detached.get(&(task_id, c)),
+            None => self.runs.get(&task_id),
         };
         let Some(run) = run.filter(|r| r.state == RunState::Firing) else { return };
-        let done =
-            self.completed.get(&(timer_id, client)).filter(|(run_id, _)| *run_id == run.run_id).map(|(_, set)| set);
-        let is_done = |c: ClientId| !self.agents.contains_key(&c) || done.is_some_and(|set| set.contains(&c));
-        let finished = match client {
+        let done = self.completed.get(&(task_id, host)).filter(|(run_id, _)| *run_id == run.run_id).map(|(_, set)| set);
+        let is_done = |c: HostId| !self.agents.contains_key(&c) || done.is_some_and(|set| set.contains(&c));
+        let finished = match host {
             Some(c) => is_done(c),
-            None => self.shared_clients_with(timer_id).all(|c| is_done(c.id)),
+            None => self.shared_hosts_with(task_id).all(|c| is_done(c.id)),
         };
         if finished {
-            tracing::info!(timer = %timer_id, run = %run.run_id, "all clients finished; returning to idle");
-            self.completed.remove(&(timer_id, client));
-            let res = match client {
+            tracing::info!(task = %task_id, run = %run.run_id, "all hosts finished; returning to idle");
+            self.completed.remove(&(task_id, host));
+            let res = match host {
                 Some(c) => self.control_detached(&def, c, Control::Dismiss, now),
-                None => self.control_shared(timer_id, Control::Dismiss, now),
+                None => self.control_shared(task_id, Control::Dismiss, now),
             };
             if let Err(e) = res {
                 tracing::warn!("auto complete failed: {e}");
@@ -427,51 +425,51 @@ impl Hub {
     }
 
     fn auto_complete_all(&mut self, now: DateTime<Utc>) {
-        let firing = |r: &TimerRun| r.state == RunState::Firing;
-        let mut runs: Vec<_> = self.runs.values().filter(|r| firing(r)).map(|r| (r.timer_id, None)).collect();
+        let firing = |r: &TaskRun| r.state == RunState::Firing;
+        let mut runs: Vec<_> = self.runs.values().filter(|r| firing(r)).map(|r| (r.task_id, None)).collect();
         runs.extend(self.detached.iter().filter(|(_, r)| firing(r)).map(|((t, c), _)| (*t, Some(*c))));
-        for (id, client) in runs {
-            self.auto_complete(id, client, now);
+        for (id, host) in runs {
+            self.auto_complete(id, host, now);
         }
     }
 
-    // ---- clients ------------------------------------------------------------
+    // ---- hosts ------------------------------------------------------------
 
-    pub fn clients(&self) -> Vec<ClientView> {
-        self.store.data.clients.iter().map(|c| self.client_view(c)).collect()
+    pub fn hosts(&self) -> Vec<HostView> {
+        self.store.data.hosts.iter().map(|c| self.host_view(c)).collect()
     }
 
-    pub fn approve_client(&mut self, id: ClientId, now: DateTime<Utc>) -> Result<ClientView> {
-        let c = self.store.client_mut(id).ok_or_else(|| anyhow!("no such client"))?;
-        if c.status == ClientStatus::Approved {
-            bail!("client is already approved");
+    pub fn approve_host(&mut self, id: HostId, now: DateTime<Utc>) -> Result<HostView> {
+        let c = self.store.host_mut(id).ok_or_else(|| anyhow!("no such host"))?;
+        if c.status == HostStatus::Approved {
+            bail!("host is already approved");
         }
-        c.status = ClientStatus::Approved;
+        c.status = HostStatus::Approved;
         self.save();
         if self.agents.contains_key(&id) {
             self.issue_token(id);
             self.push_assigned(id, now);
         }
-        self.emit_client(id);
-        Ok(self.client_view(self.store.client(id).expect("exists")))
+        self.emit_host(id);
+        Ok(self.host_view(self.store.host(id).expect("exists")))
     }
 
-    /// Generate and send a fresh token to a connected, approved client.
-    fn issue_token(&mut self, id: ClientId) {
+    /// Generate and send a fresh token to a connected, approved host.
+    fn issue_token(&mut self, id: HostId) {
         let token = new_token();
-        if let Some(c) = self.store.client_mut(id) {
+        if let Some(c) = self.store.host_mut(id) {
             c.token_hash = Some(hash_token(&token));
         }
         self.save();
-        self.send_agent(id, ServerMsg::Welcome { client_id: id, status: ClientStatus::Approved, token: Some(token) });
+        self.send_agent(id, ServerMsg::Welcome { host_id: id, status: HostStatus::Approved, token: Some(token) });
     }
 
-    /// Reject a pending client or remove an approved one. A connected agent is told and dropped.
-    pub fn remove_client(&mut self, id: ClientId, reason: &str) -> Result<()> {
-        let before = self.store.data.clients.len();
-        self.store.data.clients.retain(|c| c.id != id);
-        if self.store.data.clients.len() == before {
-            bail!("no such client");
+    /// Reject a pending host or remove an approved one. A connected agent is told and dropped.
+    pub fn remove_host(&mut self, id: HostId, reason: &str) -> Result<()> {
+        let before = self.store.data.hosts.len();
+        self.store.data.hosts.retain(|c| c.id != id);
+        if self.store.data.hosts.len() == before {
+            bail!("no such host");
         }
         self.save();
         if let Some(conn) = self.agents.remove(&id) {
@@ -479,50 +477,45 @@ impl Hub {
         }
         self.last_results.remove(&id);
         self.detached.retain(|(_, c), _| *c != id);
-        self.emit(AdminEvent::ClientDeleted { id });
+        self.emit(AdminEvent::HostDeleted { id });
         Ok(())
     }
 
-    pub fn rename_client(&mut self, id: ClientId, name: String) -> Result<ClientView> {
-        self.store.client_mut(id).ok_or_else(|| anyhow!("no such client"))?.name = name;
+    pub fn rename_host(&mut self, id: HostId, name: String) -> Result<HostView> {
+        self.store.host_mut(id).ok_or_else(|| anyhow!("no such host"))?.name = name;
         self.save();
-        self.emit_client(id);
-        Ok(self.client_view(self.store.client(id).expect("exists")))
+        self.emit_host(id);
+        Ok(self.host_view(self.store.host(id).expect("exists")))
     }
 
-    pub fn set_assignments(
-        &mut self,
-        id: ClientId,
-        mut timers: Vec<TimerId>,
-        now: DateTime<Utc>,
-    ) -> Result<ClientView> {
-        if let Some(bad) = timers.iter().find(|t| self.store.timer(**t).is_none()) {
-            bail!("no such timer {bad}");
+    pub fn set_assignments(&mut self, id: HostId, mut tasks: Vec<TaskId>, now: DateTime<Utc>) -> Result<HostView> {
+        if let Some(bad) = tasks.iter().find(|t| self.store.task(**t).is_none()) {
+            bail!("no such task {bad}");
         }
-        timers.dedup();
-        let client = self.store.client_mut(id).ok_or_else(|| anyhow!("no such client"))?;
-        let unassigned: Vec<_> = client.assigned_timers.iter().filter(|t| !timers.contains(t)).copied().collect();
-        client.assigned_timers = timers;
+        tasks.dedup();
+        let host = self.store.host_mut(id).ok_or_else(|| anyhow!("no such host"))?;
+        let unassigned: Vec<_> = host.assigned_tasks.iter().filter(|t| !tasks.contains(t)).copied().collect();
+        host.assigned_tasks = tasks;
         self.save();
         for t in unassigned {
             self.drop_detached(t, id, now);
         }
         self.push_assigned(id, now);
-        self.emit_client(id);
-        Ok(self.client_view(self.store.client(id).expect("exists")))
+        self.emit_host(id);
+        Ok(self.host_view(self.store.host(id).expect("exists")))
     }
 
-    /// Apply `op` to every timer assigned to a client, all at the same instant,
-    /// for that client only: it follows its own copy of each run it changes,
-    /// leaving other clients with the same timer untouched. Timers the
+    /// Apply `op` to every task assigned to a host, all at the same instant,
+    /// for that host only: it follows its own copy of each run it changes,
+    /// leaving other hosts with the same task untouched. Tasks the
     /// operation does not apply to are skipped, and one failing does not block
     /// the rest.
-    pub fn bulk_client(&mut self, id: ClientId, op: Bulk, now: DateTime<Utc>) -> Result<Vec<TimerRun>> {
-        let c = self.store.client(id).ok_or_else(|| anyhow!("no such client"))?;
-        let ids = c.assigned_timers.clone();
+    pub fn bulk_host(&mut self, id: HostId, op: Bulk, now: DateTime<Utc>) -> Result<Vec<TaskRun>> {
+        let c = self.store.host(id).ok_or_else(|| anyhow!("no such host"))?;
+        let ids = c.assigned_tasks.clone();
         let mut done = vec![];
         for t in ids {
-            let (Some(def), Some(run)) = (self.store.timer(t).cloned(), self.run_for(t, id).cloned()) else {
+            let (Some(def), Some(run)) = (self.store.task(t).cloned(), self.run_for(t, id).cloned()) else {
                 continue;
             };
             if !op.applies(&def, &run) {
@@ -530,7 +523,7 @@ impl Hub {
             }
             match self.control_own(&def, id, op.control(), now) {
                 Ok(run) => done.push(run),
-                Err(e) => tracing::warn!(timer = %t, client = %id, "{op:?} failed: {e}"),
+                Err(e) => tracing::warn!(task = %t, host = %id, "{op:?} failed: {e}"),
             }
         }
         if done.is_empty() {
@@ -539,41 +532,35 @@ impl Hub {
         Ok(done)
     }
 
-    /// Apply a control operation from a client's card to one of its timers, for that client
-    /// only (see [`Hub::bulk_client`]).
-    pub fn control_client(
-        &mut self,
-        id: ClientId,
-        timer_id: TimerId,
-        op: Control,
-        now: DateTime<Utc>,
-    ) -> Result<TimerRun> {
-        let c = self.store.client(id).ok_or_else(|| anyhow!("no such client"))?;
-        if c.status != ClientStatus::Approved {
-            bail!("client is not approved");
+    /// Apply a control operation from a host's card to one of its tasks, for that host
+    /// only (see [`Hub::bulk_host`]).
+    pub fn control_host(&mut self, id: HostId, task_id: TaskId, op: Control, now: DateTime<Utc>) -> Result<TaskRun> {
+        let c = self.store.host(id).ok_or_else(|| anyhow!("no such host"))?;
+        if c.status != HostStatus::Approved {
+            bail!("host is not approved");
         }
-        if !c.assigned_timers.contains(&timer_id) {
-            bail!("timer is not assigned to this client");
+        if !c.assigned_tasks.contains(&task_id) {
+            bail!("task is not assigned to this host");
         }
-        let def = self.store.timer(timer_id).cloned().ok_or_else(|| anyhow!("no such timer"))?;
-        let firing = self.run_for(timer_id, id).is_some_and(|r| r.state == RunState::Firing);
+        let def = self.store.task(task_id).cloned().ok_or_else(|| anyhow!("no such task"))?;
+        let firing = self.run_for(task_id, id).is_some_and(|r| r.state == RunState::Firing);
         if let Control::Add { .. } = op
-            && matches!(def.kind, TimerKind::AtTime { .. })
+            && matches!(def.kind, TaskKind::AtTime { .. })
             && !firing
         {
-            bail!("scheduled timers can only be snoozed while firing");
+            bail!("scheduled tasks can only be snoozed while firing");
         }
         self.control_own(&def, id, op, now)
     }
 
-    /// Apply `op` to the run a client follows for `def`, first giving the client its own copy of
-    /// the shared run if it has none. Returns the run the client follows afterwards.
-    fn control_own(&mut self, def: &TimerDef, id: ClientId, op: Control, now: DateTime<Utc>) -> Result<TimerRun> {
+    /// Apply `op` to the run a host follows for `def`, first giving the host its own copy of
+    /// the shared run if it has none. Returns the run the host follows afterwards.
+    fn control_own(&mut self, def: &TaskDef, id: HostId, op: Control, now: DateTime<Utc>) -> Result<TaskRun> {
         let copied = !self.detached.contains_key(&(def.id, id));
         if copied {
-            let run = self.runs.get(&def.id).ok_or_else(|| anyhow!("no such timer"))?;
+            let run = self.runs.get(&def.id).ok_or_else(|| anyhow!("no such task"))?;
             // A new run id keeps the copy's firing and completion apart from the shared run's.
-            self.detached.insert((def.id, id), TimerRun { run_id: Uuid::new_v4(), ..run.clone() });
+            self.detached.insert((def.id, id), TaskRun { run_id: Uuid::new_v4(), ..run.clone() });
         }
         if let Err(e) = self.control_detached(def, id, op, now) {
             if copied {
@@ -581,32 +568,32 @@ impl Hub {
             }
             return Err(e);
         }
-        Ok(self.run_for(def.id, id).cloned().expect("timer exists"))
+        Ok(self.run_for(def.id, id).cloned().expect("task exists"))
     }
 
-    /// Apply `op` to every timer assigned to at least one approved client, all
-    /// at the same instant, for every client with it (see [`Hub::control`]).
-    /// Each timer is touched once, however many clients share it. Timers the
-    /// operation does not apply to are skipped, and one timer failing (e.g. a
-    /// scheduled timer with no upcoming occurrence) does not block the rest.
-    pub fn bulk_all(&mut self, op: Bulk, now: DateTime<Utc>) -> Result<Vec<TimerRun>> {
+    /// Apply `op` to every task assigned to at least one approved host, all
+    /// at the same instant, for every host with it (see [`Hub::control`]).
+    /// Each task is touched once, however many hosts share it. Tasks the
+    /// operation does not apply to are skipped, and one task failing (e.g. a
+    /// scheduled task with no upcoming occurrence) does not block the rest.
+    pub fn bulk_all(&mut self, op: Bulk, now: DateTime<Utc>) -> Result<Vec<TaskRun>> {
         let mut seen = HashSet::new();
         let ids: Vec<_> = self
             .store
             .data
-            .clients
+            .hosts
             .iter()
-            .filter(|c| c.status == ClientStatus::Approved)
-            .flat_map(|c| c.assigned_timers.iter().copied())
+            .filter(|c| c.status == HostStatus::Approved)
+            .flat_map(|c| c.assigned_tasks.iter().copied())
             .filter(|t| seen.insert(*t))
             .collect();
         let ids: Vec<_> = ids
             .into_iter()
-            .filter(|t| match (self.store.timer(*t), self.runs.get(t)) {
+            .filter(|t| match (self.store.task(*t), self.runs.get(t)) {
                 (Some(def), Some(run)) => {
                     op.applies(def, run)
                         || self.detached.iter().any(|((dt, _), copy)| {
-                            // Resetting also brings clients back onto the shared run.
+                            // Resetting also brings hosts back onto the shared run.
                             dt == t && (op == Bulk::Reset || op.applies(def, copy))
                         })
                 }
@@ -616,9 +603,7 @@ impl Hub {
         let done: Vec<_> = ids
             .into_iter()
             .filter_map(|t| {
-                self.control(t, op.control(), now)
-                    .inspect_err(|e| tracing::warn!(timer = %t, "{op:?} failed: {e}"))
-                    .ok()
+                self.control(t, op.control(), now).inspect_err(|e| tracing::warn!(task = %t, "{op:?} failed: {e}")).ok()
             })
             .collect();
         if done.is_empty() {
@@ -627,44 +612,44 @@ impl Hub {
         Ok(done)
     }
 
-    /// Ask a client's machine to log in, log out, lock, unlock or shut down.
-    pub fn client_op(&self, id: ClientId, op: ClientOp) -> Result<()> {
-        let c = self.store.client(id).ok_or_else(|| anyhow!("no such client"))?;
-        if c.status != ClientStatus::Approved || !self.agents.contains_key(&id) {
-            bail!("client is not online and approved");
+    /// Ask a host's machine to log in, log out, lock, unlock or shut down.
+    pub fn host_op(&self, id: HostId, op: HostOp) -> Result<()> {
+        let c = self.store.host(id).ok_or_else(|| anyhow!("no such host"))?;
+        if c.status != HostStatus::Approved || !self.agents.contains_key(&id) {
+            bail!("host is not online and approved");
         }
-        let screen = self.screens.get(&id).ok_or_else(|| anyhow!("the client's agent is too old for this"))?;
+        let screen = self.screens.get(&id).ok_or_else(|| anyhow!("the host's agent is too old for this"))?;
         if !op.applies(screen) {
             bail!("can't {}: {}", verb(op), why_not(op));
         }
-        self.send_agent(id, ServerMsg::ClientOp { op });
+        self.send_agent(id, ServerMsg::HostOp { op });
         Ok(())
     }
 
-    /// [`Hub::client_op`] on every online approved client it applies to; returns those clients.
-    pub fn client_op_all(&self, op: ClientOp) -> Result<Vec<ClientId>> {
+    /// [`Hub::host_op`] on every online approved host it applies to; returns those hosts.
+    pub fn host_op_all(&self, op: HostOp) -> Result<Vec<HostId>> {
         let ids: Vec<_> = self
             .store
             .data
-            .clients
+            .hosts
             .iter()
-            .filter(|c| c.status == ClientStatus::Approved && self.agents.contains_key(&c.id))
+            .filter(|c| c.status == HostStatus::Approved && self.agents.contains_key(&c.id))
             .filter(|c| self.screens.get(&c.id).is_some_and(|s| op.applies(s)))
             .map(|c| c.id)
             .collect();
         if ids.is_empty() {
-            bail!("no online clients to {}", verb(op));
+            bail!("no online hosts to {}", verb(op));
         }
         for &id in &ids {
-            self.send_agent(id, ServerMsg::ClientOp { op });
+            self.send_agent(id, ServerMsg::HostOp { op });
         }
         Ok(ids)
     }
 
-    pub fn test_run(&self, id: ClientId, actions: Vec<Action>) -> Result<()> {
-        let c = self.store.client(id).ok_or_else(|| anyhow!("no such client"))?;
-        if c.status != ClientStatus::Approved || !self.agents.contains_key(&id) {
-            bail!("client is not online and approved");
+    pub fn test_run(&self, id: HostId, actions: Vec<Action>) -> Result<()> {
+        let c = self.store.host(id).ok_or_else(|| anyhow!("no such host"))?;
+        if c.status != HostStatus::Approved || !self.agents.contains_key(&id) {
+            bail!("host is not online and approved");
         }
         self.send_agent(id, ServerMsg::TestRun { actions });
         Ok(())
@@ -674,7 +659,7 @@ impl Hub {
 
     pub fn agent_hello(
         &mut self,
-        client_id: Option<ClientId>,
+        host_id: Option<HostId>,
         token: Option<String>,
         hostname: String,
         name: String,
@@ -685,10 +670,10 @@ impl Hub {
             (Some(expected), Some(presented)) => token_matches_plain(presented, expected),
             _ => false,
         };
-        let id = match client_id {
+        let id = match host_id {
             Some(id) => {
-                let Some(c) = self.store.client(id) else {
-                    return HelloOutcome::Rejected("unknown client".into());
+                let Some(c) = self.store.host(id) else {
+                    return HelloOutcome::Rejected("unknown host".into());
                 };
                 let ok = match (&c.token_hash, &token) {
                     (Some(hash), Some(t)) => token_matches(t, hash),
@@ -700,37 +685,37 @@ impl Hub {
                 if !ok {
                     return HelloOutcome::Rejected("invalid credentials".into());
                 }
-                if enrolled && c.status == ClientStatus::Pending {
-                    tracing::info!(client = %id, "pending client approved by enrollment key");
-                    self.store.client_mut(id).expect("exists").status = ClientStatus::Approved;
+                if enrolled && c.status == HostStatus::Pending {
+                    tracing::info!(host = %id, "pending host approved by enrollment key");
+                    self.store.host_mut(id).expect("exists").status = HostStatus::Approved;
                 }
                 id
             }
             None => {
                 let id = Uuid::new_v4();
-                self.store.data.clients.push(ClientRecord {
+                self.store.data.hosts.push(HostRecord {
                     id,
                     name: name.clone(),
                     hostname: hostname.clone(),
-                    status: if enrolled { ClientStatus::Approved } else { ClientStatus::Pending },
+                    status: if enrolled { HostStatus::Approved } else { HostStatus::Pending },
                     token_hash: None,
-                    assigned_timers: vec![],
+                    assigned_tasks: vec![],
                     last_seen: None,
                 });
                 if enrolled {
-                    tracing::info!(client = %id, %hostname, "new client approved by enrollment key");
+                    tracing::info!(host = %id, %hostname, "new host approved by enrollment key");
                 } else {
-                    tracing::info!(client = %id, %hostname, "new client awaiting approval");
+                    tracing::info!(host = %id, %hostname, "new host awaiting approval");
                 }
                 id
             }
         };
 
-        let c = self.store.client_mut(id).expect("exists");
+        let c = self.store.host_mut(id).expect("exists");
         c.hostname = hostname;
         c.last_seen = Some(now);
         let status = c.status;
-        let needs_token = status == ClientStatus::Approved && c.token_hash.is_none();
+        let needs_token = status == HostStatus::Approved && c.token_hash.is_none();
         self.save();
 
         let (tx, rx) = mpsc::unbounded_channel();
@@ -740,11 +725,11 @@ impl Hub {
         if needs_token {
             self.issue_token(id);
         } else {
-            self.send_agent(id, ServerMsg::Welcome { client_id: id, status, token: None });
+            self.send_agent(id, ServerMsg::Welcome { host_id: id, status, token: None });
         }
         self.push_assigned(id, now);
-        self.emit_client(id);
-        HelloOutcome::Accepted { client_id: id, conn_id, rx }
+        self.emit_host(id);
+        HelloOutcome::Accepted { host_id: id, conn_id, rx }
     }
 
     // ---- declarative config -------------------------------------------------
@@ -753,87 +738,86 @@ impl Hub {
         self.enroll_key = key;
     }
 
-    /// Apply the declarative config: declared timers are created or overwritten, and timers an
-    /// earlier config declared but this one doesn't are deleted. Which clients get a timer is left
-    /// to the control deck; timers created in the deck are untouched.
+    /// Apply the declarative config: declared tasks are created or overwritten, and tasks an
+    /// earlier config declared but this one doesn't are deleted. Which hosts get a task is left
+    /// to the control deck; tasks created in the deck are untouched.
     pub fn apply_config(&mut self, config: Resolved, now: DateTime<Utc>) {
-        let declared: Vec<_> = config.timers.iter().map(|t| t.id).collect();
-        for def in config.timers {
-            self.upsert_timer(def, now);
+        let declared: Vec<_> = config.tasks.iter().map(|t| t.id).collect();
+        for def in config.tasks {
+            self.upsert_task(def, now);
         }
-        let stale: Vec<_> =
-            self.store.data.managed_timers.iter().filter(|id| !declared.contains(id)).copied().collect();
+        let stale: Vec<_> = self.store.data.managed_tasks.iter().filter(|id| !declared.contains(id)).copied().collect();
         for id in stale {
-            tracing::info!(timer = %id, "removing timer no longer in the config");
-            let _ = self.delete_timer(id, now);
+            tracing::info!(task = %id, "removing task no longer in the config");
+            let _ = self.delete_task(id, now);
         }
-        self.store.data.managed_timers = declared;
+        self.store.data.managed_tasks = declared;
         self.save();
     }
 
-    pub fn agent_disconnected(&mut self, id: ClientId, conn_id: Uuid, now: DateTime<Utc>) {
+    pub fn agent_disconnected(&mut self, id: HostId, conn_id: Uuid, now: DateTime<Utc>) {
         if self.agents.get(&id).is_some_and(|c| c.conn_id == conn_id) {
             self.agents.remove(&id);
             self.screens.remove(&id);
-            if let Some(c) = self.store.client_mut(id) {
+            if let Some(c) = self.store.host_mut(id) {
                 c.last_seen = Some(now);
                 self.save();
             }
-            self.emit_client(id);
+            self.emit_host(id);
         }
     }
 
-    pub fn agent_screen(&mut self, id: ClientId, screen: ScreenState) {
+    pub fn agent_screen(&mut self, id: HostId, screen: ScreenState) {
         if self.screens.get(&id) != Some(&screen) {
             self.screens.insert(id, screen);
-            self.emit_client(id);
+            self.emit_host(id);
         }
     }
 
-    pub fn agent_result(&mut self, id: ClientId, result: ActionResult) {
-        tracing::info!(client = %id, ok = result.ok, code = ?result.exit_code, "action result: {}", result.message);
+    pub fn agent_result(&mut self, id: HostId, result: ActionResult) {
+        tracing::info!(host = %id, ok = result.ok, code = ?result.exit_code, "action result: {}", result.message);
         self.last_results.insert(id, result);
-        self.emit_client(id);
+        self.emit_host(id);
     }
 
     /// An agent finished every action of a run. Recorded even if the server has
     /// not moved the run to `Firing` yet, since the agent may fire first.
-    pub fn agent_run_complete(&mut self, id: ClientId, timer_id: TimerId, run_id: RunId, now: DateTime<Utc>) {
-        if self.run_for(timer_id, id).is_none_or(|r| r.run_id != run_id) {
+    pub fn agent_run_complete(&mut self, id: HostId, task_id: TaskId, run_id: RunId, now: DateTime<Utc>) {
+        if self.run_for(task_id, id).is_none_or(|r| r.run_id != run_id) {
             return;
         }
-        let copy = self.detached.contains_key(&(timer_id, id)).then_some(id);
-        let entry = self.completed.entry((timer_id, copy)).or_insert_with(|| (run_id, HashSet::new()));
+        let copy = self.detached.contains_key(&(task_id, id)).then_some(id);
+        let entry = self.completed.entry((task_id, copy)).or_insert_with(|| (run_id, HashSet::new()));
         if entry.0 != run_id {
             *entry = (run_id, HashSet::new());
         }
         entry.1.insert(id);
-        self.auto_complete(timer_id, copy, now);
+        self.auto_complete(task_id, copy, now);
     }
 
-    pub fn is_approved(&self, id: ClientId) -> bool {
-        self.store.client(id).is_some_and(|c| c.status == ClientStatus::Approved)
-    }
-}
-
-fn verb(op: ClientOp) -> &'static str {
-    match op {
-        ClientOp::Login => "log in",
-        ClientOp::Logout => "log out",
-        ClientOp::Lock => "lock",
-        ClientOp::Unlock => "unlock",
-        ClientOp::Shutdown => "shut down",
+    pub fn is_approved(&self, id: HostId) -> bool {
+        self.store.host(id).is_some_and(|c| c.status == HostStatus::Approved)
     }
 }
 
-/// Why `op` doesn't apply to a client's screen.
-fn why_not(op: ClientOp) -> &'static str {
+fn verb(op: HostOp) -> &'static str {
     match op {
-        ClientOp::Login => "someone is logged in, or the agent has no login command",
-        ClientOp::Logout => "nobody is logged in",
-        ClientOp::Lock => "nobody is logged in, or the screen is locked already",
-        ClientOp::Unlock => "the screen isn't locked",
-        ClientOp::Shutdown => "it always applies",
+        HostOp::Login => "log in",
+        HostOp::Logout => "log out",
+        HostOp::Lock => "lock",
+        HostOp::Unlock => "unlock",
+        HostOp::Shutdown => "shut down",
+    }
+}
+
+/// Why `op` doesn't apply to a host's screen.
+fn why_not(op: HostOp) -> &'static str {
+    match op {
+        HostOp::Login => "someone is logged in, or the agent has no login command",
+        HostOp::Logout => "nobody is logged in",
+        HostOp::Lock => "nobody is logged in, or the screen is locked already",
+        HostOp::Unlock => "the screen isn't locked",
+        HostOp::Shutdown => "it always applies",
     }
 }
 
@@ -848,22 +832,22 @@ pub enum Control {
     Dismiss,
 }
 
-/// An operation applied to many timers at once from the control deck.
+/// An operation applied to many tasks at once from the control deck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bulk {
-    /// Start idle timers and resume paused ones.
+    /// Start idle tasks and resume paused ones.
     Start,
-    /// Pause running countdowns (scheduled timers cannot be paused).
+    /// Pause running countdowns (scheduled tasks cannot be paused).
     Pause,
-    /// Return every timer not already at its starting state to idle.
+    /// Return every task not already at its starting state to idle.
     Reset,
 }
 
 impl Bulk {
-    fn applies(self, def: &TimerDef, run: &TimerRun) -> bool {
+    fn applies(self, def: &TaskDef, run: &TaskRun) -> bool {
         match self {
             Bulk::Start => matches!(run.state, RunState::Idle | RunState::Paused),
-            Bulk::Pause => run.state == RunState::Running && matches!(def.kind, TimerKind::Countdown { .. }),
+            Bulk::Pause => run.state == RunState::Running && matches!(def.kind, TaskKind::Countdown { .. }),
             Bulk::Reset => !(run.state == RunState::Idle && run.remaining_ms == base_total_ms(def)),
         }
     }
@@ -878,9 +862,9 @@ impl Bulk {
 
     fn nothing_to_do(self) -> &'static str {
         match self {
-            Bulk::Start => "no idle or paused timers to start",
+            Bulk::Start => "no idle or paused tasks to start",
             Bulk::Pause => "no running countdowns to pause",
-            Bulk::Reset => "no timers to reset",
+            Bulk::Reset => "no tasks to reset",
         }
     }
 }
@@ -895,14 +879,14 @@ mod tests {
         Hub::new(Store::open(&dir).unwrap(), Utc::now())
     }
 
-    fn hello(hub: &mut Hub, id: Option<ClientId>, token: Option<String>) -> Result<(ClientId, Vec<ServerMsg>), String> {
+    fn hello(hub: &mut Hub, id: Option<HostId>, token: Option<String>) -> Result<(HostId, Vec<ServerMsg>), String> {
         match hub.agent_hello(id, token, "host".into(), "agent".into(), None, Utc::now()) {
-            HelloOutcome::Accepted { client_id, mut rx, .. } => {
+            HelloOutcome::Accepted { host_id, mut rx, .. } => {
                 let mut msgs = vec![];
                 while let Ok(m) = rx.try_recv() {
                     msgs.push(m);
                 }
-                Ok((client_id, msgs))
+                Ok((host_id, msgs))
             }
             HelloOutcome::Rejected(r) => Err(r),
         }
@@ -915,11 +899,11 @@ mod tests {
         })
     }
 
-    fn countdown(secs: u64) -> TimerDef {
-        TimerDef {
+    fn countdown(secs: u64) -> TaskDef {
+        TaskDef {
             id: Uuid::new_v4(),
             name: "t".into(),
-            kind: TimerKind::Countdown { duration_secs: secs },
+            kind: TaskKind::Countdown { duration_secs: secs },
             actions: vec![Action {
                 id: Uuid::new_v4(),
                 kind: ActionKind::Command { cmd: "true".into() },
@@ -933,10 +917,10 @@ mod tests {
     fn pairing_issues_token_on_reconnect_after_offline_approval() {
         let mut hub = hub();
         let (id, msgs) = hello(&mut hub, None, None).unwrap();
-        assert!(matches!(msgs[0], ServerMsg::Welcome { status: ClientStatus::Pending, token: None, .. }));
+        assert!(matches!(msgs[0], ServerMsg::Welcome { status: HostStatus::Pending, token: None, .. }));
         hub.agent_disconnected(id, hub.agents[&id].conn_id, Utc::now());
 
-        hub.approve_client(id, Utc::now()).unwrap();
+        hub.approve_host(id, Utc::now()).unwrap();
         let (_, msgs) = hello(&mut hub, Some(id), None).unwrap();
         let token = issued_token(&msgs).expect("token issued on first approved connect");
 
@@ -948,23 +932,23 @@ mod tests {
     }
 
     #[test]
-    fn unknown_or_removed_clients_are_rejected() {
+    fn unknown_or_removed_hosts_are_rejected() {
         let mut hub = hub();
         assert!(hello(&mut hub, Some(Uuid::new_v4()), None).is_err());
         let (id, _) = hello(&mut hub, None, None).unwrap();
-        hub.remove_client(id, "no").unwrap();
+        hub.remove_host(id, "no").unwrap();
         assert!(hello(&mut hub, Some(id), None).is_err());
     }
 
     #[test]
-    fn only_assigned_approved_clients_get_runs() {
+    fn only_assigned_approved_hosts_get_runs() {
         let mut hub = hub();
         let now = Utc::now();
-        let def = hub.upsert_timer(countdown(60), now);
+        let def = hub.upsert_task(countdown(60), now);
         let (a, _) = hello(&mut hub, None, None).unwrap();
         let (b, _) = hello(&mut hub, None, None).unwrap();
-        hub.approve_client(a, now).unwrap();
-        hub.approve_client(b, now).unwrap();
+        hub.approve_host(a, now).unwrap();
+        hub.approve_host(b, now).unwrap();
         hub.set_assignments(a, vec![def.id], now).unwrap();
 
         // Swap in receivers we can inspect.
@@ -979,12 +963,12 @@ mod tests {
     }
 
     #[test]
-    fn deck_reset_stops_actions_on_clients() {
+    fn deck_reset_stops_actions_on_hosts() {
         let mut hub = hub();
         let now = Utc::now();
-        let def = hub.upsert_timer(countdown(60), now);
+        let def = hub.upsert_task(countdown(60), now);
         let (a, _) = hello(&mut hub, None, None).unwrap();
-        hub.approve_client(a, now).unwrap();
+        hub.approve_host(a, now).unwrap();
         hub.set_assignments(a, vec![def.id], now).unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         hub.agents.insert(a, Conn { conn_id: Uuid::new_v4(), tx });
@@ -1000,15 +984,15 @@ mod tests {
     }
 
     #[test]
-    fn reset_of_firing_scheduled_timer_rearms_it() {
+    fn reset_of_firing_scheduled_task_rearms_it() {
         let mut hub = hub();
         let now = Utc::now();
         let time = (now + chrono::Duration::minutes(5)).with_timezone(&Local).time();
-        let def = TimerDef { kind: TimerKind::AtTime { time, repeat: Repeat::Daily }, ..countdown(60) };
-        let def = hub.upsert_timer(def, now);
-        // A connected client still running the actions keeps the timer firing.
+        let def = TaskDef { kind: TaskKind::AtTime { time, repeat: Repeat::Daily }, ..countdown(60) };
+        let def = hub.upsert_task(def, now);
+        // A connected host still running the actions keeps the task firing.
         let (a, _) = hello(&mut hub, None, None).unwrap();
-        hub.approve_client(a, now).unwrap();
+        hub.approve_host(a, now).unwrap();
         hub.set_assignments(a, vec![def.id], now).unwrap();
         let fired_at = hub.runs[&def.id].ends_at.unwrap();
         hub.tick(fired_at);
@@ -1018,14 +1002,14 @@ mod tests {
     }
 
     #[test]
-    fn timer_idles_after_all_clients_complete() {
+    fn task_idles_after_all_hosts_complete() {
         let mut hub = hub();
         let now = Utc::now();
-        let def = hub.upsert_timer(countdown(60), now);
+        let def = hub.upsert_task(countdown(60), now);
         let (a, _) = hello(&mut hub, None, None).unwrap();
         let (b, _) = hello(&mut hub, None, None).unwrap();
         for c in [a, b] {
-            hub.approve_client(c, now).unwrap();
+            hub.approve_host(c, now).unwrap();
             hub.set_assignments(c, vec![def.id], now).unwrap();
         }
         hub.control(def.id, Control::Start, now).unwrap();
@@ -1045,15 +1029,15 @@ mod tests {
     }
 
     #[test]
-    fn start_client_timers_starts_idle_and_paused_only() {
+    fn start_host_tasks_starts_idle_and_paused_only() {
         let mut hub = hub();
         let now = Utc::now();
-        let idle = hub.upsert_timer(countdown(60), now);
-        let paused = hub.upsert_timer(countdown(60), now);
-        let running = hub.upsert_timer(countdown(60), now);
-        let other = hub.upsert_timer(countdown(60), now);
+        let idle = hub.upsert_task(countdown(60), now);
+        let paused = hub.upsert_task(countdown(60), now);
+        let running = hub.upsert_task(countdown(60), now);
+        let other = hub.upsert_task(countdown(60), now);
         let (a, _) = hello(&mut hub, None, None).unwrap();
-        hub.approve_client(a, now).unwrap();
+        hub.approve_host(a, now).unwrap();
         hub.set_assignments(a, vec![idle.id, paused.id, running.id], now).unwrap();
         hub.control(paused.id, Control::Start, now).unwrap();
         hub.control(paused.id, Control::Pause, now).unwrap();
@@ -1061,62 +1045,59 @@ mod tests {
         let running_end = hub.runs[&running.id].ends_at;
 
         let later = now + chrono::Duration::seconds(5);
-        let started = hub.bulk_client(a, Bulk::Start, later).unwrap();
+        let started = hub.bulk_host(a, Bulk::Start, later).unwrap();
         assert_eq!(started.len(), 2);
         assert_eq!(hub.run_for(idle.id, a).unwrap().state, RunState::Running);
         assert_eq!(hub.run_for(paused.id, a).unwrap().state, RunState::Running);
-        assert_eq!(hub.run_for(running.id, a).unwrap().ends_at, running_end, "running timer untouched");
-        assert!(!hub.detached.contains_key(&(running.id, a)), "running timer stays shared");
-        assert_eq!(hub.runs[&other.id].state, RunState::Idle, "unassigned timer untouched");
+        assert_eq!(hub.run_for(running.id, a).unwrap().ends_at, running_end, "running task untouched");
+        assert!(!hub.detached.contains_key(&(running.id, a)), "running task stays shared");
+        assert_eq!(hub.runs[&other.id].state, RunState::Idle, "unassigned task untouched");
 
-        assert!(hub.bulk_client(a, Bulk::Start, later).is_err(), "nothing left to start");
+        assert!(hub.bulk_host(a, Bulk::Start, later).is_err(), "nothing left to start");
     }
 
     #[test]
-    fn client_ops_go_to_online_clients_they_apply_to() {
+    fn host_ops_go_to_online_hosts_they_apply_to() {
         let mut hub = hub();
-        let (_, [(a, mut rx_a), (b, mut rx_b)]) = two_clients_one_timer(&mut hub, countdown(60));
+        let (_, [(a, mut rx_a), (b, mut rx_b)]) = two_hosts_one_task(&mut hub, countdown(60));
         let sent = |rx: &mut mpsc::UnboundedReceiver<ServerMsg>| {
-            drain(rx).into_iter().filter(|m| matches!(m, ServerMsg::ClientOp { .. })).collect::<Vec<_>>()
+            drain(rx).into_iter().filter(|m| matches!(m, ServerMsg::HostOp { .. })).collect::<Vec<_>>()
         };
-        assert!(hub.client_op(a, ClientOp::Shutdown).is_err(), "agent hasn't reported its screen");
+        assert!(hub.host_op(a, HostOp::Shutdown).is_err(), "agent hasn't reported its screen");
 
         let screen = |logged_in, locked| ScreenState { logged_in, locked, can_login: true };
         hub.agent_screen(a, screen(true, false));
         hub.agent_screen(b, screen(false, false));
-        assert_eq!(hub.clients().iter().find(|c| c.id == a).unwrap().screen, Some(screen(true, false)));
+        assert_eq!(hub.hosts().iter().find(|c| c.id == a).unwrap().screen, Some(screen(true, false)));
 
-        hub.client_op(a, ClientOp::Lock).unwrap();
-        assert_eq!(sent(&mut rx_a), [ServerMsg::ClientOp { op: ClientOp::Lock }]);
-        assert!(hub.client_op(b, ClientOp::Lock).is_err(), "nobody to lock on b");
-        assert!(hub.client_op(a, ClientOp::Login).is_err(), "someone is logged in on a");
+        hub.host_op(a, HostOp::Lock).unwrap();
+        assert_eq!(sent(&mut rx_a), [ServerMsg::HostOp { op: HostOp::Lock }]);
+        assert!(hub.host_op(b, HostOp::Lock).is_err(), "nobody to lock on b");
+        assert!(hub.host_op(a, HostOp::Login).is_err(), "someone is logged in on a");
 
-        assert_eq!(hub.client_op_all(ClientOp::Login).unwrap(), [b]);
-        assert_eq!(sent(&mut rx_b), [ServerMsg::ClientOp { op: ClientOp::Login }]);
-        assert!(hub.client_op_all(ClientOp::Unlock).is_err(), "no locked screens");
-        assert_eq!(hub.client_op_all(ClientOp::Shutdown).unwrap().len(), 2);
+        assert_eq!(hub.host_op_all(HostOp::Login).unwrap(), [b]);
+        assert_eq!(sent(&mut rx_b), [ServerMsg::HostOp { op: HostOp::Login }]);
+        assert!(hub.host_op_all(HostOp::Unlock).is_err(), "no locked screens");
+        assert_eq!(hub.host_op_all(HostOp::Shutdown).unwrap().len(), 2);
 
         let conn = hub.agents[&a].conn_id;
         hub.agent_disconnected(a, conn, Utc::now());
-        assert_eq!(hub.clients().iter().find(|c| c.id == a).unwrap().screen, None, "forgotten when offline");
+        assert_eq!(hub.hosts().iter().find(|c| c.id == a).unwrap().screen, None, "forgotten when offline");
     }
 
-    /// Two approved clients sharing one countdown, each with an inspectable receiver.
-    fn two_clients_one_timer(
-        hub: &mut Hub,
-        def: TimerDef,
-    ) -> (TimerDef, [(ClientId, mpsc::UnboundedReceiver<ServerMsg>); 2]) {
+    /// Two approved hosts sharing one countdown, each with an inspectable receiver.
+    fn two_hosts_one_task(hub: &mut Hub, def: TaskDef) -> (TaskDef, [(HostId, mpsc::UnboundedReceiver<ServerMsg>); 2]) {
         let now = Utc::now();
-        let def = hub.upsert_timer(def, now);
-        let clients = [(), ()].map(|_| {
+        let def = hub.upsert_task(def, now);
+        let hosts = [(), ()].map(|_| {
             let (c, _) = hello(hub, None, None).unwrap();
-            hub.approve_client(c, now).unwrap();
+            hub.approve_host(c, now).unwrap();
             hub.set_assignments(c, vec![def.id], now).unwrap();
             let (tx, rx) = mpsc::unbounded_channel();
             hub.agents.insert(c, Conn { conn_id: Uuid::new_v4(), tx });
             (c, rx)
         });
-        (def, clients)
+        (def, hosts)
     }
 
     fn drain(rx: &mut mpsc::UnboundedReceiver<ServerMsg>) -> Vec<ServerMsg> {
@@ -1124,12 +1105,12 @@ mod tests {
     }
 
     #[test]
-    fn client_start_only_affects_that_client() {
+    fn host_start_only_affects_that_host() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, mut rx_a), (b, mut rx_b)]) = two_clients_one_timer(&mut hub, countdown(60));
+        let (def, [(a, mut rx_a), (b, mut rx_b)]) = two_hosts_one_task(&mut hub, countdown(60));
 
-        hub.bulk_client(a, Bulk::Start, now).unwrap();
+        hub.bulk_host(a, Bulk::Start, now).unwrap();
         assert_eq!(hub.run_for(def.id, a).unwrap().state, RunState::Running);
         assert_eq!(hub.run_for(def.id, b).unwrap().state, RunState::Idle);
         assert_eq!(hub.runs[&def.id].state, RunState::Idle, "shared run untouched");
@@ -1138,7 +1119,7 @@ mod tests {
 
         // b starts later, separately.
         let later = now + chrono::Duration::seconds(10);
-        hub.bulk_client(b, Bulk::Start, later).unwrap();
+        hub.bulk_host(b, Bulk::Start, later).unwrap();
         let (ra, rb) = (hub.run_for(def.id, a).unwrap(), hub.run_for(def.id, b).unwrap());
         assert_ne!(ra.run_id, rb.run_id);
         assert_ne!(ra.ends_at, rb.ends_at);
@@ -1150,13 +1131,13 @@ mod tests {
     }
 
     #[test]
-    fn start_all_resumes_client_copies_where_they_are() {
+    fn start_all_resumes_host_copies_where_they_are() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, mut rx_a), (b, _)]) = two_clients_one_timer(&mut hub, countdown(60));
-        hub.bulk_client(a, Bulk::Start, now).unwrap();
+        let (def, [(a, mut rx_a), (b, _)]) = two_hosts_one_task(&mut hub, countdown(60));
+        hub.bulk_host(a, Bulk::Start, now).unwrap();
         let later = now + chrono::Duration::seconds(10);
-        hub.bulk_client(a, Bulk::Pause, later).unwrap();
+        hub.bulk_host(a, Bulk::Pause, later).unwrap();
         let copy = hub.run_for(def.id, a).unwrap().clone();
         assert_eq!(copy.remaining_ms, 50_000);
         drain(&mut rx_a);
@@ -1184,19 +1165,19 @@ mod tests {
     }
 
     #[test]
-    fn timer_card_start_and_pause_keep_copies_but_reset_resyncs() {
+    fn task_card_start_and_pause_keep_copies_but_reset_resyncs() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(60));
-        hub.bulk_client(a, Bulk::Start, now).unwrap();
-        hub.bulk_client(a, Bulk::Pause, now).unwrap();
+        let (def, [(a, _), (b, _)]) = two_hosts_one_task(&mut hub, countdown(60));
+        hub.bulk_host(a, Bulk::Start, now).unwrap();
+        hub.bulk_host(a, Bulk::Pause, now).unwrap();
 
         hub.control(def.id, Control::Start, now).unwrap();
         assert_eq!(hub.runs[&def.id].state, RunState::Running);
         assert_eq!(hub.run_for(def.id, a).unwrap().state, RunState::Running);
         assert!(hub.detached.contains_key(&(def.id, a)), "a keeps its own copy");
 
-        hub.bulk_client(b, Bulk::Pause, now).unwrap();
+        hub.bulk_host(b, Bulk::Pause, now).unwrap();
         hub.control(def.id, Control::Pause, now).unwrap();
         assert_eq!(hub.runs[&def.id].state, RunState::Paused);
         assert_eq!(hub.run_for(def.id, a).unwrap().state, RunState::Paused);
@@ -1208,43 +1189,43 @@ mod tests {
     }
 
     #[test]
-    fn client_reset_rejoins_idle_shared_run() {
+    fn host_reset_rejoins_idle_shared_run() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, _), _]) = two_clients_one_timer(&mut hub, countdown(60));
-        hub.bulk_client(a, Bulk::Start, now).unwrap();
-        hub.bulk_client(a, Bulk::Reset, now).unwrap();
+        let (def, [(a, _), _]) = two_hosts_one_task(&mut hub, countdown(60));
+        hub.bulk_host(a, Bulk::Start, now).unwrap();
+        hub.bulk_host(a, Bulk::Reset, now).unwrap();
         assert!(hub.detached.is_empty());
 
         // While the shared run is going, a reset copy stays idle on its own.
         hub.control(def.id, Control::Start, now).unwrap();
-        hub.bulk_client(a, Bulk::Reset, now).unwrap();
+        hub.bulk_host(a, Bulk::Reset, now).unwrap();
         assert_eq!(hub.run_for(def.id, a).unwrap().state, RunState::Idle);
         assert_eq!(hub.runs[&def.id].state, RunState::Running);
     }
 
     #[test]
-    fn client_reset_of_own_copy_leaves_others_firing() {
+    fn host_reset_of_own_copy_leaves_others_firing() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(60));
-        hub.bulk_client(a, Bulk::Start, now).unwrap();
-        hub.bulk_client(b, Bulk::Start, now).unwrap();
+        let (def, [(a, _), (b, _)]) = two_hosts_one_task(&mut hub, countdown(60));
+        hub.bulk_host(a, Bulk::Start, now).unwrap();
+        hub.bulk_host(b, Bulk::Start, now).unwrap();
         hub.tick(now + chrono::Duration::seconds(61));
 
-        hub.control_client(a, def.id, Control::Reset, now).unwrap();
+        hub.control_host(a, def.id, Control::Reset, now).unwrap();
         assert_eq!(hub.run_for(def.id, a).unwrap().state, RunState::Idle);
         assert!(!hub.detached.contains_key(&(def.id, a)), "a rejoins the idle shared run");
         assert_eq!(hub.run_for(def.id, b).unwrap().state, RunState::Firing);
     }
 
     #[test]
-    fn copy_idles_when_its_client_completes() {
+    fn copy_idles_when_its_host_completes() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(60));
-        hub.bulk_client(a, Bulk::Start, now).unwrap();
-        hub.bulk_client(b, Bulk::Start, now).unwrap();
+        let (def, [(a, _), (b, _)]) = two_hosts_one_task(&mut hub, countdown(60));
+        hub.bulk_host(a, Bulk::Start, now).unwrap();
+        hub.bulk_host(b, Bulk::Start, now).unwrap();
         hub.tick(now + chrono::Duration::seconds(61));
 
         let run_a = hub.run_for(def.id, a).unwrap().run_id;
@@ -1254,16 +1235,16 @@ mod tests {
     }
 
     #[test]
-    fn client_dismiss_from_deck_leaves_shared_run_firing_for_others() {
+    fn host_dismiss_from_deck_leaves_shared_run_firing_for_others() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, mut rx_a), (b, mut rx_b)]) = two_clients_one_timer(&mut hub, countdown(60));
+        let (def, [(a, mut rx_a), (b, mut rx_b)]) = two_hosts_one_task(&mut hub, countdown(60));
         hub.control(def.id, Control::Start, now).unwrap();
         hub.tick(now + chrono::Duration::seconds(61));
         drain(&mut rx_a);
         drain(&mut rx_b);
 
-        let run = hub.control_client(a, def.id, Control::Dismiss, now).unwrap();
+        let run = hub.control_host(a, def.id, Control::Dismiss, now).unwrap();
         assert_eq!(run.state, RunState::Idle);
         assert!(hub.detached.contains_key(&(def.id, a)), "a waits on its own idle copy");
         assert_eq!(hub.run_for(def.id, b).unwrap().state, RunState::Firing);
@@ -1276,159 +1257,159 @@ mod tests {
         assert!(drain(&mut rx_b).is_empty(), "b is not told about a's dismissal");
 
         // Nothing to dismiss now.
-        assert!(hub.control_client(a, def.id, Control::Dismiss, now).is_err());
+        assert!(hub.control_host(a, def.id, Control::Dismiss, now).is_err());
         // Once the shared run is dismissed too, a rejoins it.
         hub.control(def.id, Control::Dismiss, now).unwrap();
         assert!(hub.detached.is_empty());
     }
 
     #[test]
-    fn client_add_extends_only_that_client() {
+    fn host_add_extends_only_that_host() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(60));
+        let (def, [(a, _), (b, _)]) = two_hosts_one_task(&mut hub, countdown(60));
         hub.control(def.id, Control::Start, now).unwrap();
         let shared_end = hub.runs[&def.id].ends_at;
 
-        hub.control_client(a, def.id, Control::Add { secs: 60 }, now).unwrap();
+        hub.control_host(a, def.id, Control::Add { secs: 60 }, now).unwrap();
         assert_eq!(hub.run_for(def.id, a).unwrap().ends_at, Some(now + chrono::Duration::seconds(120)));
         assert_eq!(hub.run_for(def.id, b).unwrap().ends_at, shared_end);
 
         // Adding again extends a's existing copy.
-        hub.control_client(a, def.id, Control::Add { secs: 60 }, now).unwrap();
+        hub.control_host(a, def.id, Control::Add { secs: 60 }, now).unwrap();
         assert_eq!(hub.run_for(def.id, a).unwrap().ends_at, Some(now + chrono::Duration::seconds(180)));
     }
 
     #[test]
-    fn client_subtract_shortens_only_that_client() {
+    fn host_subtract_shortens_only_that_host() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(180));
+        let (def, [(a, _), (b, _)]) = two_hosts_one_task(&mut hub, countdown(180));
         hub.control(def.id, Control::Start, now).unwrap();
         let shared_end = hub.runs[&def.id].ends_at;
 
-        hub.control_client(a, def.id, Control::Subtract { secs: 60 }, now).unwrap();
+        hub.control_host(a, def.id, Control::Subtract { secs: 60 }, now).unwrap();
         assert_eq!(hub.run_for(def.id, a).unwrap().ends_at, Some(now + chrono::Duration::seconds(120)));
         assert_eq!(hub.run_for(def.id, b).unwrap().ends_at, shared_end);
 
         // b asking for too much leaves it on the shared run.
-        assert!(hub.control_client(b, def.id, Control::Subtract { secs: 180 }, now).is_err());
+        assert!(hub.control_host(b, def.id, Control::Subtract { secs: 180 }, now).is_err());
         assert!(!hub.detached.contains_key(&(def.id, b)), "failed op leaves no copy");
     }
 
     #[test]
-    fn client_set_and_pause_change_only_that_client() {
+    fn host_set_and_pause_change_only_that_host() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(900));
+        let (def, [(a, _), (b, _)]) = two_hosts_one_task(&mut hub, countdown(900));
         hub.control(def.id, Control::Start, now).unwrap();
         let shared_end = hub.runs[&def.id].ends_at;
 
-        let run = hub.control_client(a, def.id, Control::Set { secs: 1200 }, now).unwrap();
+        let run = hub.control_host(a, def.id, Control::Set { secs: 1200 }, now).unwrap();
         assert_eq!(run.ends_at, Some(now + chrono::Duration::seconds(1200)));
-        let run = hub.control_client(a, def.id, Control::Pause, now).unwrap();
+        let run = hub.control_host(a, def.id, Control::Pause, now).unwrap();
         assert_eq!((run.state, run.remaining_ms), (RunState::Paused, 1_200_000));
         assert_eq!(hub.run_for(def.id, b).unwrap().ends_at, shared_end);
 
-        let run = hub.control_client(a, def.id, Control::Start, now).unwrap();
+        let run = hub.control_host(a, def.id, Control::Start, now).unwrap();
         assert_eq!(run.state, RunState::Running);
 
-        assert!(hub.control_client(b, def.id, Control::Set { secs: 0 }, now).is_err());
-        assert!(hub.control_client(b, def.id, Control::Set { secs: MAX_SET_SECS + 1 }, now).is_err());
+        assert!(hub.control_host(b, def.id, Control::Set { secs: 0 }, now).is_err());
+        assert!(hub.control_host(b, def.id, Control::Set { secs: MAX_SET_SECS + 1 }, now).is_err());
         assert!(!hub.detached.contains_key(&(def.id, b)), "failed op leaves no copy");
     }
 
     #[test]
-    fn client_time_changes_stick_on_idle_timers() {
+    fn host_time_changes_stick_on_idle_tasks() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(180));
+        let (def, [(a, _), (b, _)]) = two_hosts_one_task(&mut hub, countdown(180));
 
-        hub.control_client(a, def.id, Control::Subtract { secs: 60 }, now).unwrap();
-        hub.control_client(b, def.id, Control::Add { secs: 60 }, now).unwrap();
+        hub.control_host(a, def.id, Control::Subtract { secs: 60 }, now).unwrap();
+        hub.control_host(b, def.id, Control::Add { secs: 60 }, now).unwrap();
         let remaining = |hub: &Hub, c| hub.run_for(def.id, c).unwrap().remaining_ms;
         assert_eq!((remaining(&hub, a), remaining(&hub, b)), (120_000, 240_000));
         assert_eq!(hub.runs[&def.id].remaining_ms, 180_000);
 
-        // Undoing the change, or resetting, brings a client back in step.
-        hub.control_client(a, def.id, Control::Add { secs: 60 }, now).unwrap();
-        hub.control_client(b, def.id, Control::Reset, now).unwrap();
+        // Undoing the change, or resetting, brings a host back in step.
+        hub.control_host(a, def.id, Control::Add { secs: 60 }, now).unwrap();
+        hub.control_host(b, def.id, Control::Reset, now).unwrap();
         assert!(hub.detached.is_empty());
     }
 
     #[test]
-    fn subtract_shortens_shared_run_but_not_scheduled_timers() {
+    fn subtract_shortens_shared_run_but_not_scheduled_tasks() {
         let mut hub = hub();
         let now = Utc::now();
-        let def = hub.upsert_timer(countdown(180), now);
+        let def = hub.upsert_task(countdown(180), now);
         let run = hub.control(def.id, Control::Subtract { secs: 60 }, now).unwrap();
         assert_eq!(run.remaining_ms, 120_000);
         assert!(hub.control(def.id, Control::Subtract { secs: u64::MAX }, now).is_err());
 
-        let scheduled = TimerDef {
-            kind: TimerKind::AtTime { time: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(), repeat: Repeat::Daily },
+        let scheduled = TaskDef {
+            kind: TaskKind::AtTime { time: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(), repeat: Repeat::Daily },
             ..countdown(1)
         };
-        let def = hub.upsert_timer(scheduled, now);
+        let def = hub.upsert_task(scheduled, now);
         let before = hub.runs[&def.id].clone();
         assert!(hub.control(def.id, Control::Subtract { secs: 1 }, now).is_err());
         assert_eq!(hub.runs[&def.id], before);
     }
 
     #[test]
-    fn client_control_rejects_scheduled_add_unless_firing_and_unknown_targets() {
+    fn host_control_rejects_scheduled_add_unless_firing_and_unknown_targets() {
         let mut hub = hub();
         let now = Utc::now();
-        let scheduled = TimerDef {
-            kind: TimerKind::AtTime { time: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(), repeat: Repeat::Daily },
+        let scheduled = TaskDef {
+            kind: TaskKind::AtTime { time: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(), repeat: Repeat::Daily },
             ..countdown(1)
         };
-        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, scheduled);
-        assert!(hub.control_client(a, def.id, Control::Add { secs: 60 }, now).is_err());
+        let (def, [(a, _), (b, _)]) = two_hosts_one_task(&mut hub, scheduled);
+        assert!(hub.control_host(a, def.id, Control::Add { secs: 60 }, now).is_err());
         assert!(hub.detached.is_empty(), "failed op leaves no copy");
 
-        let other = hub.upsert_timer(countdown(60), now);
-        assert!(hub.control_client(a, other.id, Control::Dismiss, now).is_err(), "not assigned");
-        assert!(hub.control_client(Uuid::new_v4(), def.id, Control::Dismiss, now).is_err(), "unknown client");
-        assert!(hub.control_client(b, Uuid::new_v4(), Control::Dismiss, now).is_err(), "unknown timer");
+        let other = hub.upsert_task(countdown(60), now);
+        assert!(hub.control_host(a, other.id, Control::Dismiss, now).is_err(), "not assigned");
+        assert!(hub.control_host(Uuid::new_v4(), def.id, Control::Dismiss, now).is_err(), "unknown host");
+        assert!(hub.control_host(b, Uuid::new_v4(), Control::Dismiss, now).is_err(), "unknown task");
     }
 
     #[test]
-    fn unassigning_or_removing_drops_client_copies() {
+    fn unassigning_or_removing_drops_host_copies() {
         let mut hub = hub();
         let now = Utc::now();
-        let (def, [(a, _), (b, _)]) = two_clients_one_timer(&mut hub, countdown(60));
-        hub.bulk_client(a, Bulk::Start, now).unwrap();
-        hub.bulk_client(b, Bulk::Start, now).unwrap();
+        let (def, [(a, _), (b, _)]) = two_hosts_one_task(&mut hub, countdown(60));
+        hub.bulk_host(a, Bulk::Start, now).unwrap();
+        hub.bulk_host(b, Bulk::Start, now).unwrap();
 
         hub.set_assignments(a, vec![], now).unwrap();
         assert!(!hub.detached.contains_key(&(def.id, a)));
-        hub.remove_client(b, "gone").unwrap();
+        hub.remove_host(b, "gone").unwrap();
         assert!(hub.detached.is_empty());
     }
 
     #[test]
-    fn start_all_client_timers_covers_every_approved_client_once() {
+    fn start_all_host_tasks_covers_every_approved_host_once() {
         let mut hub = hub();
         let now = Utc::now();
-        let shared = hub.upsert_timer(countdown(60), now);
-        let only_b = hub.upsert_timer(countdown(60), now);
-        let pending_only = hub.upsert_timer(countdown(60), now);
-        let unassigned = hub.upsert_timer(countdown(60), now);
+        let shared = hub.upsert_task(countdown(60), now);
+        let only_b = hub.upsert_task(countdown(60), now);
+        let pending_only = hub.upsert_task(countdown(60), now);
+        let unassigned = hub.upsert_task(countdown(60), now);
         let (a, _) = hello(&mut hub, None, None).unwrap();
         let (b, _) = hello(&mut hub, None, None).unwrap();
         let (p, _) = hello(&mut hub, None, None).unwrap();
-        hub.approve_client(a, now).unwrap();
-        hub.approve_client(b, now).unwrap();
+        hub.approve_host(a, now).unwrap();
+        hub.approve_host(b, now).unwrap();
         hub.set_assignments(a, vec![shared.id], now).unwrap();
         hub.set_assignments(b, vec![shared.id, only_b.id], now).unwrap();
         hub.set_assignments(p, vec![pending_only.id], now).unwrap();
 
         let started = hub.bulk_all(Bulk::Start, now).unwrap();
-        assert_eq!(started.len(), 2, "shared timer started once");
+        assert_eq!(started.len(), 2, "shared task started once");
         assert_eq!(hub.runs[&shared.id].state, RunState::Running);
         assert_eq!(hub.runs[&only_b.id].state, RunState::Running);
-        assert_eq!(hub.runs[&pending_only.id].state, RunState::Idle, "pending client ignored");
+        assert_eq!(hub.runs[&pending_only.id].state, RunState::Idle, "pending host ignored");
         assert_eq!(hub.runs[&unassigned.id].state, RunState::Idle);
         assert!(hub.bulk_all(Bulk::Start, now).is_err(), "nothing left to start");
     }
@@ -1437,11 +1418,11 @@ mod tests {
     fn bulk_pause_and_reset() {
         let mut hub = hub();
         let now = Utc::now();
-        let a_timer = hub.upsert_timer(countdown(60), now);
-        let b_timer = hub.upsert_timer(countdown(60), now);
-        let scheduled = hub.upsert_timer(
-            TimerDef {
-                kind: TimerKind::AtTime {
+        let a_task = hub.upsert_task(countdown(60), now);
+        let b_task = hub.upsert_task(countdown(60), now);
+        let scheduled = hub.upsert_task(
+            TaskDef {
+                kind: TaskKind::AtTime {
                     time: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
                     repeat: Repeat::Daily,
                 },
@@ -1451,28 +1432,28 @@ mod tests {
         );
         let (a, _) = hello(&mut hub, None, None).unwrap();
         let (b, _) = hello(&mut hub, None, None).unwrap();
-        hub.approve_client(a, now).unwrap();
-        hub.approve_client(b, now).unwrap();
-        hub.set_assignments(a, vec![a_timer.id, scheduled.id], now).unwrap();
-        hub.set_assignments(b, vec![b_timer.id], now).unwrap();
+        hub.approve_host(a, now).unwrap();
+        hub.approve_host(b, now).unwrap();
+        hub.set_assignments(a, vec![a_task.id, scheduled.id], now).unwrap();
+        hub.set_assignments(b, vec![b_task.id], now).unwrap();
         hub.bulk_all(Bulk::Start, now).unwrap();
 
-        // Per client: only that client's countdowns; the scheduled timer keeps running.
-        let paused = hub.bulk_client(a, Bulk::Pause, now).unwrap();
+        // Per host: only that host's countdowns; the scheduled task keeps running.
+        let paused = hub.bulk_host(a, Bulk::Pause, now).unwrap();
         assert_eq!(paused.len(), 1);
-        assert_eq!(hub.run_for(a_timer.id, a).unwrap().state, RunState::Paused);
+        assert_eq!(hub.run_for(a_task.id, a).unwrap().state, RunState::Paused);
         assert_eq!(hub.run_for(scheduled.id, a).unwrap().state, RunState::Running);
-        assert_eq!(hub.run_for(b_timer.id, b).unwrap().state, RunState::Running);
-        assert!(hub.bulk_client(a, Bulk::Pause, now).is_err(), "nothing left to pause");
+        assert_eq!(hub.run_for(b_task.id, b).unwrap().state, RunState::Running);
+        assert!(hub.bulk_host(a, Bulk::Pause, now).is_err(), "nothing left to pause");
 
         hub.bulk_all(Bulk::Pause, now).unwrap();
-        assert_eq!(hub.runs[&b_timer.id].state, RunState::Paused);
-        assert_eq!(hub.run_for(a_timer.id, a).unwrap().state, RunState::Paused);
+        assert_eq!(hub.runs[&b_task.id].state, RunState::Paused);
+        assert_eq!(hub.run_for(a_task.id, a).unwrap().state, RunState::Paused);
 
         let reset = hub.bulk_all(Bulk::Reset, now).unwrap();
         assert_eq!(reset.len(), 3);
         assert!(hub.detached.is_empty());
-        for t in [a_timer.id, b_timer.id, scheduled.id] {
+        for t in [a_task.id, b_task.id, scheduled.id] {
             assert_eq!(hub.runs[&t].state, RunState::Idle);
         }
         assert!(hub.bulk_all(Bulk::Reset, now).is_err(), "nothing left to reset");
@@ -1483,20 +1464,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("firefight-test-{}", Uuid::new_v4()));
         let def = {
             let mut hub = Hub::new(Store::open(&dir).unwrap(), Utc::now());
-            hub.upsert_timer(countdown(30), Utc::now())
+            hub.upsert_task(countdown(30), Utc::now())
         };
         let hub = Hub::new(Store::open(&dir).unwrap(), Utc::now());
-        assert_eq!(hub.timers(), &[def]);
+        assert_eq!(hub.tasks(), &[def]);
     }
 
-    fn hello_as(hub: &mut Hub, name: &str, enroll_key: Option<&str>) -> (ClientId, Vec<ServerMsg>) {
+    fn hello_as(hub: &mut Hub, name: &str, enroll_key: Option<&str>) -> (HostId, Vec<ServerMsg>) {
         match hub.agent_hello(None, None, "host".into(), name.into(), enroll_key.map(Into::into), Utc::now()) {
-            HelloOutcome::Accepted { client_id, mut rx, .. } => {
+            HelloOutcome::Accepted { host_id, mut rx, .. } => {
                 let mut msgs = vec![];
                 while let Ok(m) = rx.try_recv() {
                     msgs.push(m);
                 }
-                (client_id, msgs)
+                (host_id, msgs)
             }
             HelloOutcome::Rejected(r) => panic!("rejected: {r}"),
         }
@@ -1512,35 +1493,35 @@ mod tests {
         hub.set_enroll_key(Some("sekrit".into()));
 
         let (good, msgs) = hello_as(&mut hub, "a", Some("sekrit"));
-        assert_eq!(hub.store.client(good).unwrap().status, ClientStatus::Approved);
+        assert_eq!(hub.store.host(good).unwrap().status, HostStatus::Approved);
         assert!(
-            msgs.iter().any(|m| matches!(m, ServerMsg::Welcome { status: ClientStatus::Approved, token: Some(_), .. })),
+            msgs.iter().any(|m| matches!(m, ServerMsg::Welcome { status: HostStatus::Approved, token: Some(_), .. })),
             "token issued without a manual approval"
         );
 
         let (bad, _) = hello_as(&mut hub, "b", Some("wrong"));
-        assert_eq!(hub.store.client(bad).unwrap().status, ClientStatus::Pending);
+        assert_eq!(hub.store.host(bad).unwrap().status, HostStatus::Pending);
         let (none, _) = hello_as(&mut hub, "c", None);
-        assert_eq!(hub.store.client(none).unwrap().status, ClientStatus::Pending);
+        assert_eq!(hub.store.host(none).unwrap().status, HostStatus::Pending);
 
-        // A pending client reconnecting with the key is promoted.
+        // A pending host reconnecting with the key is promoted.
         let HelloOutcome::Accepted { .. } =
             hub.agent_hello(Some(none), None, "host".into(), "c".into(), Some("sekrit".into()), Utc::now())
         else {
             panic!("rejected")
         };
-        assert_eq!(hub.store.client(none).unwrap().status, ClientStatus::Approved);
+        assert_eq!(hub.store.host(none).unwrap().status, HostStatus::Approved);
     }
 
     #[test]
     fn enrollment_disabled_without_server_key() {
         let mut hub = hub();
         let (id, _) = hello_as(&mut hub, "a", Some("anything"));
-        assert_eq!(hub.store.client(id).unwrap().status, ClientStatus::Pending);
+        assert_eq!(hub.store.host(id).unwrap().status, HostStatus::Pending);
     }
 
     #[test]
-    fn config_manages_timers_but_not_assignments() {
+    fn config_manages_tasks_but_not_assignments() {
         let mut hub = hub();
         let now = Utc::now();
         hub.set_enroll_key(Some("k".into()));
@@ -1552,46 +1533,46 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        let deck_timer = hub.upsert_timer(countdown(30), now);
+        let deck_task = hub.upsert_task(countdown(30), now);
 
         hub.apply_config(
             declared(
-                r#"{"timers":[
+                r#"{"tasks":[
                     {"key":"lab","name":"Lab","kind":{"type":"countdown","duration_secs":60}},
                     {"key":"old","name":"Old","kind":{"type":"countdown","duration_secs":60}}]}"#,
             ),
             now,
         );
-        let lab = crate::config::timer_id("lab");
-        let old = crate::config::timer_id("old");
-        assert!(hub.store.client(desk).unwrap().assigned_timers.is_empty(), "config assigns nothing");
+        let lab = crate::config::task_id("lab");
+        let old = crate::config::task_id("old");
+        assert!(hub.store.host(desk).unwrap().assigned_tasks.is_empty(), "config assigns nothing");
 
-        // Assignments are made in the deck, declared timers included.
-        hub.set_assignments(desk, vec![deck_timer.id, lab, old], now).unwrap();
+        // Assignments are made in the deck, declared tasks included.
+        hub.set_assignments(desk, vec![deck_task.id, lab, old], now).unwrap();
 
-        // Re-applying overwrites deck edits to a declared timer and deletes ones no longer declared
-        // (which also drops them from clients), but leaves the rest of the assignments alone.
-        hub.upsert_timer(TimerDef { name: "Edited in deck".into(), ..hub.store.timer(lab).unwrap().clone() }, now);
+        // Re-applying overwrites deck edits to a declared task and deletes ones no longer declared
+        // (which also drops them from hosts), but leaves the rest of the assignments alone.
+        hub.upsert_task(TaskDef { name: "Edited in deck".into(), ..hub.store.task(lab).unwrap().clone() }, now);
         hub.apply_config(
-            declared(r#"{"timers":[{"key":"lab","name":"Lab","kind":{"type":"countdown","duration_secs":60}}]}"#),
+            declared(r#"{"tasks":[{"key":"lab","name":"Lab","kind":{"type":"countdown","duration_secs":60}}]}"#),
             now,
         );
-        assert_eq!(hub.store.timer(lab).unwrap().name, "Lab");
-        assert!(hub.store.timer(old).is_none());
-        assert!(hub.store.timer(deck_timer.id).is_some());
-        assert_eq!(hub.store.client(desk).unwrap().assigned_timers, vec![deck_timer.id, lab]);
+        assert_eq!(hub.store.task(lab).unwrap().name, "Lab");
+        assert!(hub.store.task(old).is_none());
+        assert!(hub.store.task(deck_task.id).is_some());
+        assert_eq!(hub.store.host(desk).unwrap().assigned_tasks, vec![deck_task.id, lab]);
 
-        // Unassigning a declared timer in the deck sticks across reconnects and re-applies.
-        hub.set_assignments(desk, vec![deck_timer.id], now).unwrap();
+        // Unassigning a declared task in the deck sticks across reconnects and re-applies.
+        hub.set_assignments(desk, vec![deck_task.id], now).unwrap();
         let HelloOutcome::Accepted { .. } =
             hub.agent_hello(Some(desk), Some(token), "host".into(), "Front desk".into(), None, now)
         else {
             panic!("reconnect rejected")
         };
         hub.apply_config(
-            declared(r#"{"timers":[{"key":"lab","name":"Lab","kind":{"type":"countdown","duration_secs":60}}]}"#),
+            declared(r#"{"tasks":[{"key":"lab","name":"Lab","kind":{"type":"countdown","duration_secs":60}}]}"#),
             now,
         );
-        assert_eq!(hub.store.client(desk).unwrap().assigned_timers, vec![deck_timer.id]);
+        assert_eq!(hub.store.host(desk).unwrap().assigned_tasks, vec![deck_task.id]);
     }
 }
