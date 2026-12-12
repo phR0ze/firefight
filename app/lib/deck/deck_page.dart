@@ -176,7 +176,7 @@ class _DeckPageState extends State<DeckPage> with WidgetsBindingObserver {
                         ),
                         label: 'Hosts',
                       ),
-                      const NavigationDestination(icon: Icon(Icons.timer_outlined), label: 'Tasks'),
+                      const NavigationDestination(icon: Icon(Icons.checklist_rounded), label: 'Tasks'),
                     ],
                   )
                 : null,
