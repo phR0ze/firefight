@@ -78,7 +78,9 @@ impl Agent {
     /// Stop a task's run immediately: abort its remaining actions (killing running
     /// commands) and silence its sounds. It then never reports completion.
     fn stop_run(&self, task_id: TaskId) {
-        if let Some(job) = self.jobs.lock().expect("jobs mutex poisoned").remove(&task_id) {
+        if let Some(job) = self.jobs.lock().expect("jobs mutex poisoned").remove(&task_id)
+            && !job.is_finished()
+        {
             tracing::info!(task = %task_id, "run ended by the server, stopping its actions");
             job.abort();
         }
