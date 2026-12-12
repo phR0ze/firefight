@@ -138,7 +138,9 @@ async fn play_sound(args: Vec<String>) -> Result<()> {
         [secs] => Some(Duration::from_secs(secs.parse().context("invalid seconds")?)),
         _ => bail!("too many arguments"),
     };
-    let done = SoundPlayer::spawn().play(None, sound.clone(), volume, duration).await.map_err(anyhow::Error::msg)?;
+    // Held until the sound ends: dropping the player stops its thread, and the sound with it.
+    let player = SoundPlayer::spawn();
+    let done = player.play(None, sound.clone(), volume, duration).await.map_err(anyhow::Error::msg)?;
     let mut out = std::io::stdout();
     writeln!(out, "{SOUND_STARTED}")?;
     out.flush()?;
