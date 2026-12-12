@@ -276,16 +276,17 @@ impl Session {
     /// Ask `service` whether its screensaver is active, as the session's user over its D-Bus. `None`
     /// if nothing by that name answers.
     fn screensaver_active(&self, service: &str) -> Option<bool> {
-        let mut cmd = self.command("dbus-send").ok()?;
-        cmd.args(["--session", "--print-reply", "--reply-timeout=1000"])
-            .arg(format!("--dest={service}"))
+        // Never D-Bus activate the screensaver: started that way it runs outside the desktop
+        // session, so it ignores logind's lock requests (`loginctl lock-session`).
+        let mut cmd = self.command("busctl").ok()?;
+        cmd.args(["--user", "--auto-start=no", "--timeout=1", "call", service])
             .arg(screensaver_path(service))
-            .arg(format!("{service}.GetActive"));
+            .args([service, "GetActive"]);
         let out = cmd.as_std_mut().stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         if !out.status.success() {
             return None;
         }
-        Some(String::from_utf8_lossy(&out.stdout).contains("boolean true"))
+        Some(String::from_utf8_lossy(&out.stdout).trim() == "b true")
     }
 
     /// The environment of the session's desktop: taken from one of the user's processes in the
