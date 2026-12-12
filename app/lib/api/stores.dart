@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpClient;
 
 import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/io.dart';
@@ -37,6 +38,10 @@ abstract class _LiveSocket extends ChangeNotifier {
 
   Uri get uri;
   Map<String, dynamic>? get headers => null;
+
+  /// Client the socket connects through, or null for the default.
+  HttpClient? createHttpClient() => null;
+  HttpClient? _httpClient;
   void onEvent(Map<String, dynamic> ev);
   void onDisconnected() {}
 
@@ -45,12 +50,18 @@ abstract class _LiveSocket extends ChangeNotifier {
     final Uri target;
     try {
       target = uri;
+      _httpClient ??= createHttpClient();
     } on FormatException catch (e) {
       error = e.message;
       notifyListeners();
       return;
     }
-    final channel = IOWebSocketChannel.connect(target, headers: headers, pingInterval: const Duration(seconds: 15));
+    final channel = IOWebSocketChannel.connect(
+      target,
+      headers: headers,
+      pingInterval: const Duration(seconds: 15),
+      customClient: _httpClient,
+    );
     _channel = channel;
     channel.ready.then((_) {
       if (_disposed || _channel != channel) return;
@@ -112,6 +123,8 @@ abstract class _LiveSocket extends ChangeNotifier {
     final s = e.toString();
     if (s.contains('401')) return 'invalid admin token';
     if (s.contains('Connection refused')) return 'connection refused';
+    final public = RegExp('plain HTTP refused: .*').firstMatch(s);
+    if (public != null) return public[0]!;
     return s.length > 120 ? '${s.substring(0, 120)}…' : s;
   }
 
@@ -123,6 +136,7 @@ abstract class _LiveSocket extends ChangeNotifier {
     _retry?.cancel();
     _sub?.cancel();
     _channel?.sink.close();
+    _httpClient?.close(force: true);
     super.dispose();
   }
 }
@@ -155,6 +169,9 @@ class DeckStore extends _LiveSocket {
 
   @override
   Map<String, dynamic> get headers => {'Authorization': 'Bearer $token'};
+
+  @override
+  HttpClient createHttpClient() => ServerUrl.parse(server).httpClient();
 
   @override
   void onEvent(Map<String, dynamic> ev) {

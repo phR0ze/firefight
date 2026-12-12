@@ -32,6 +32,20 @@ void main() {
     expect(saved?.adminToken, 'secret');
   });
 
+  testWidgets('plain HTTP to a public server is refused', (tester) async {
+    AppSettings? saved;
+    await pump(tester, deckOnly: true, onSave: (s) => saved = s);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server (host:port or https:// URL)'),
+      'firefight.example.com:7878',
+    );
+    await tester.enterText(find.widgetWithText(TextField, 'Admin token'), 'secret');
+    await tester.tap(find.text('Continue'));
+    await tester.pump();
+    expect(saved, isNull);
+    expect(find.textContaining('use an https:// address'), findsOneWidget);
+  });
+
   testWidgets('desktop setup offers both modes', (tester) async {
     await pump(tester, deckOnly: false, onSave: (_) {});
     expect(find.text('Control deck'), findsOneWidget);

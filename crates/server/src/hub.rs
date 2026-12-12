@@ -69,6 +69,21 @@ fn next_at(def: &TaskDef, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
 /// Longest time left that can be set on a run by hand (99:59:59).
 const MAX_SET_SECS: u64 = 100 * 3600 - 1;
 
+/// Longest host name or hostname kept, in characters.
+pub const MAX_NAME_CHARS: usize = 64;
+
+/// Most hosts awaiting approval at once. Anyone who can reach the agent endpoint can add one,
+/// so new hosts without the enrollment key are refused past this.
+const MAX_PENDING: usize = 32;
+
+/// Pending hosts offline for longer than this are forgotten; their agents pair again.
+const STALE_PENDING: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// Trim `s` and cut it to [`MAX_NAME_CHARS`], dropping control characters.
+fn clean_name(s: &str) -> String {
+    s.trim().chars().filter(|c| !c.is_control()).take(MAX_NAME_CHARS).collect()
+}
+
 /// Apply a control operation to one run of `def`.
 fn apply(def: &TaskDef, run: &mut TaskRun, op: Control, now: DateTime<Utc>) -> Result<()> {
     let total = base_total_ms(def);
@@ -482,6 +497,13 @@ impl Hub {
     }
 
     pub fn rename_host(&mut self, id: HostId, name: String) -> Result<HostView> {
+        if name.trim().chars().count() > MAX_NAME_CHARS {
+            bail!("name must be at most {MAX_NAME_CHARS} characters");
+        }
+        let name = clean_name(&name);
+        if name.is_empty() {
+            bail!("name is required");
+        }
         self.store.host_mut(id).ok_or_else(|| anyhow!("no such host"))?.name = name;
         self.save();
         self.emit_host(id);
@@ -666,6 +688,7 @@ impl Hub {
         enroll_key: Option<String>,
         now: DateTime<Utc>,
     ) -> HelloOutcome {
+        let (hostname, name) = (clean_name(&hostname), clean_name(&name));
         let enrolled = match (&self.enroll_key, &enroll_key) {
             (Some(expected), Some(presented)) => token_matches_plain(presented, expected),
             _ => false,
@@ -692,6 +715,13 @@ impl Hub {
                 id
             }
             None => {
+                if !enrolled {
+                    self.forget_stale_pending(now);
+                    let pending = self.store.data.hosts.iter().filter(|c| c.status == HostStatus::Pending).count();
+                    if pending >= MAX_PENDING {
+                        return HelloOutcome::Rejected("too many hosts awaiting approval".into());
+                    }
+                }
                 let id = Uuid::new_v4();
                 self.store.data.hosts.push(HostRecord {
                     id,
@@ -730,6 +760,26 @@ impl Hub {
         self.push_assigned(id, now);
         self.emit_host(id);
         HelloOutcome::Accepted { host_id: id, conn_id, rx }
+    }
+
+    /// Forget pending hosts that have been offline for longer than [`STALE_PENDING`].
+    fn forget_stale_pending(&mut self, now: DateTime<Utc>) {
+        let stale: Vec<_> = self
+            .store
+            .data
+            .hosts
+            .iter()
+            .filter(|c| {
+                c.status == HostStatus::Pending
+                    && !self.agents.contains_key(&c.id)
+                    && c.last_seen.is_none_or(|t| now - t > STALE_PENDING)
+            })
+            .map(|c| c.id)
+            .collect();
+        for id in stale {
+            tracing::info!(host = %id, "forgetting pending host that stayed offline");
+            let _ = self.remove_host(id, "pending too long");
+        }
     }
 
     // ---- declarative config -------------------------------------------------
@@ -1511,6 +1561,48 @@ mod tests {
             panic!("rejected")
         };
         assert_eq!(hub.store.host(none).unwrap().status, HostStatus::Approved);
+    }
+
+    #[test]
+    fn pending_hosts_are_capped_and_stale_ones_forgotten() {
+        let mut hub = hub();
+        hub.set_enroll_key(Some("k".into()));
+        let now = Utc::now();
+        let hello = |hub: &mut Hub, key: Option<&str>, at| {
+            hub.agent_hello(None, None, "h".into(), "n".into(), key.map(Into::into), at)
+        };
+        let mut first = None;
+        for _ in 0..MAX_PENDING {
+            let HelloOutcome::Accepted { host_id, conn_id, .. } = hello(&mut hub, None, now) else { panic!() };
+            hub.agent_disconnected(host_id, conn_id, now);
+            first.get_or_insert(host_id);
+        }
+        assert!(matches!(hello(&mut hub, None, now), HelloOutcome::Rejected(_)), "cap reached");
+        assert!(matches!(hello(&mut hub, Some("k"), now), HelloOutcome::Accepted { .. }), "enrolled hosts bypass it");
+
+        // A day later the offline pending hosts are forgotten and new ones are let in.
+        let later = now + STALE_PENDING + chrono::TimeDelta::seconds(1);
+        assert!(matches!(hello(&mut hub, None, later), HelloOutcome::Accepted { .. }));
+        assert!(hub.store.host(first.unwrap()).is_none());
+        let pending = hub.store.data.hosts.iter().filter(|c| c.status == HostStatus::Pending).count();
+        assert_eq!(pending, 1);
+    }
+
+    #[test]
+    fn names_are_cleaned_and_bounded() {
+        let mut hub = hub();
+        let long = "x".repeat(MAX_NAME_CHARS * 4);
+        let HelloOutcome::Accepted { host_id, .. } =
+            hub.agent_hello(None, None, long.clone(), " a\u{7}b ".into(), None, Utc::now())
+        else {
+            panic!()
+        };
+        let c = hub.store.host(host_id).unwrap();
+        assert_eq!(c.hostname.chars().count(), MAX_NAME_CHARS);
+        assert_eq!(c.name, "ab");
+        assert!(hub.rename_host(host_id, long).is_err());
+        assert!(hub.rename_host(host_id, "  ".into()).is_err());
+        assert_eq!(hub.rename_host(host_id, " Desk ".into()).unwrap().name, "Desk");
     }
 
     #[test]

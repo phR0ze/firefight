@@ -115,9 +115,17 @@ class _SetupPageState extends State<SetupPage> {
       setState(() => error = 'Server address and admin token are required.');
       return;
     }
-    if (mode == AppMode.server && ServerUrl.tryParse(server.text) == null) {
-      setState(() => error = 'Enter the server as host:port or an https:// URL.');
-      return;
+    if (mode == AppMode.server) {
+      try {
+        ServerUrl.parse(server.text);
+      } on FormatException catch (e) {
+        setState(
+          () => error = e.message.startsWith('Plain HTTP')
+              ? '${e.message}.'
+              : 'Enter the server as host:port or an https:// URL.',
+        );
+        return;
+      }
     }
     if (mode == AppMode.client && (p == null || p <= 0 || p > 65535)) {
       setState(() => error = 'Enter a valid agent port.');

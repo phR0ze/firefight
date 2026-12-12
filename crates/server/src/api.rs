@@ -290,8 +290,15 @@ fn to_msg<T: Serialize>(v: &T) -> Message {
     Message::Text(serde_json::to_string(v).expect("serializable").into())
 }
 
+/// Largest message accepted from the control deck, which sends nothing but closes.
+const MAX_ADMIN_MSG: usize = 4 * 1024;
+
+/// Largest message accepted from an agent. The endpoint takes connections before any
+/// credentials are checked, so it is kept far below the 64 MiB default.
+const MAX_AGENT_MSG: usize = 64 * 1024;
+
 async fn admin_ws(State(s): State<AppState>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| admin_session(s, socket))
+    ws.max_message_size(MAX_ADMIN_MSG).max_frame_size(MAX_ADMIN_MSG).on_upgrade(move |socket| admin_session(s, socket))
 }
 
 async fn admin_session(s: AppState, mut socket: WebSocket) {
@@ -324,7 +331,7 @@ async fn admin_session(s: AppState, mut socket: WebSocket) {
 }
 
 async fn agent_ws(State(s): State<AppState>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| agent_session(s, socket))
+    ws.max_message_size(MAX_AGENT_MSG).max_frame_size(MAX_AGENT_MSG).on_upgrade(move |socket| agent_session(s, socket))
 }
 
 async fn agent_session(s: AppState, mut socket: WebSocket) {

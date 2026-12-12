@@ -1,9 +1,28 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 enum AppMode { server, client }
+
+/// Seals the admin token with a key held in the Android Keystore (AES-256-GCM, see
+/// `TokenVault` in MainActivity.kt), so the copy in app.json is useless off this install.
+class TokenVault {
+  static const _channel = MethodChannel('org.firefight.app/vault');
+
+  static Future<String> seal(String token) async => (await _channel.invokeMethod<String>('seal', token))!;
+
+  /// The token, or null when it can't be opened, e.g. after the Keystore key was lost.
+  static Future<String?> open(String sealed) async {
+    try {
+      return await _channel.invokeMethod<String>('open', sealed);
+    } on PlatformException {
+      return null;
+    }
+  }
+}
 
 /// Persisted app settings: `$XDG_CONFIG_HOME/firefight/app.json` on Linux, the
 /// app-private support directory on Android. Only connection details live here;
@@ -20,7 +39,17 @@ class AppSettings {
   /// firefight-agent, which is Linux only.
   static bool get deckOnly => Platform.isAndroid;
 
-  static Future<File> _file() async => Platform.isAndroid
+  /// Whether the admin token is stored sealed by [TokenVault] rather than in plain text.
+  @visibleForTesting
+  static bool sealToken = Platform.isAndroid;
+
+  /// Settings file to use instead of the platform default.
+  @visibleForTesting
+  static File? fileOverride;
+
+  static Future<File> _file() async => fileOverride ?? await _defaultFile();
+
+  static Future<File> _defaultFile() async => Platform.isAndroid
       ? File('${(await getApplicationSupportDirectory()).path}/app.json')
       : File('${_xdg('XDG_CONFIG_HOME', '.config')}/firefight/app.json');
 
@@ -41,12 +70,16 @@ class AppSettings {
 
   static Future<AppSettings> load() async {
     AppSettings s;
+    var unsealed = false;
     try {
       final j = jsonDecode(await (await _file()).readAsString()) as Map<String, dynamic>;
+      final sealed = j['admin_token_sealed'] as String?;
+      final plain = j['admin_token'] as String?;
+      unsealed = sealToken && plain != null;
       s = AppSettings(
         mode: j['mode'] == null ? null : AppMode.values.byName(j['mode'] as String),
         server: j['server'] as String? ?? 'localhost:7878',
-        adminToken: j['admin_token'] as String?,
+        adminToken: sealed != null ? await TokenVault.open(sealed) : plain,
         agentPort: j['agent_port'] as int? ?? 7879,
       );
     } on Object {
@@ -54,6 +87,14 @@ class AppSettings {
       s = deckOnly ? AppSettings(server: '') : AppSettings();
     }
     if (deckOnly) s.mode = AppMode.server;
+    if (unsealed) {
+      // Seal a token that an earlier version stored in plain text.
+      try {
+        await s.save();
+      } on Object {
+        // Keep using it; the next save tries again.
+      }
+    }
     return s;
   }
 
@@ -61,13 +102,19 @@ class AppSettings {
     final f = await _file();
     await f.parent.create(recursive: true);
     // The file may hold the admin token, so it is made 0600 while still empty and then renamed into
-    // place; it is never readable by others. Android's app directory is already private.
+    // place; it is never readable by others. Android's app directory is already private, and there the
+    // token is sealed by [TokenVault] too.
     final tmp = File('${f.path}.tmp');
     await tmp.writeAsString('');
     if (!Platform.isAndroid) await Process.run('chmod', ['600', tmp.path]);
+    final token = adminToken;
     await tmp.writeAsString(
-      const JsonEncoder.withIndent('  ')
-          .convert({'mode': mode?.name, 'server': server, 'admin_token': adminToken, 'agent_port': agentPort}),
+      const JsonEncoder.withIndent('  ').convert({
+        'mode': mode?.name,
+        'server': server,
+        if (sealToken && token != null) 'admin_token_sealed': await TokenVault.seal(token) else 'admin_token': token,
+        'agent_port': agentPort,
+      }),
       flush: true,
     );
     await tmp.rename(f.path);

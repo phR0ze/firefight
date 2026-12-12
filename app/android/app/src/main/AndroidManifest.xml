@@ -1,10 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The control deck talks to firefight-server over the network. -->
     <uses-permission android:name="android.permission.INTERNET"/>
-    <!-- usesCleartextTraffic: the server speaks plain HTTP/WebSocket (trusted LAN only). -->
+    <!-- usesCleartextTraffic: the server speaks plain HTTP/WebSocket on a trusted LAN; the app
+         refuses plain HTTP to anything else (see ServerUrl).
+         allowBackup/dataExtractionRules: app data holds the admin token, so it is never backed up
+         or transferred to another device. -->
     <application
         android:label="Firefight"
         android:usesCleartextTraffic="true"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round">

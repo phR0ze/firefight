@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:firefight/deck/deck_page.dart';
 import 'package:firefight/theme.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +11,10 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     var settingsOpened = false;
+    // The deck connects through its own HttpClient; use a real one rather than the test binding's mock.
+    final overrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = overrides);
     // Port 1 on loopback refuses connections.
     await tester.pumpWidget(
       MaterialApp(
@@ -18,8 +24,12 @@ void main() {
     );
     expect(find.textContaining("Can't reach"), findsNothing, reason: 'no banner during the first attempt');
 
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
-    await tester.pump();
+    // Connecting takes a few real-IO steps (resolve and check the address, then connect), each
+    // continuing in the test's fake-async zone, so pump between them.
+    for (var i = 0; i < 20 && find.textContaining("Can't reach").evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
     expect(find.textContaining("Can't reach the server at 127.0.0.1:1"), findsOneWidget);
     expect(tester.takeException(), isNull);
 

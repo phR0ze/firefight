@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 import '../models.dart';
 import 'server_url.dart';
@@ -15,7 +16,8 @@ class ApiException implements Exception {
 
 /// REST client for the server's `/api/admin` endpoints.
 class AdminApi {
-  AdminApi({required this.server, required this.token, http.Client? client}) : _http = client ?? http.Client();
+  AdminApi({required this.server, required this.token, http.Client? client})
+    : _http = client ?? IOClient(ServerUrl.tryParse(server)?.httpClient());
 
   final String server;
   final String token;

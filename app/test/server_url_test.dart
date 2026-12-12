@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:firefight/api/server_url.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/io_client.dart';
 
 void main() {
   test('host:port is plain HTTP and WebSocket', () {
@@ -27,9 +30,74 @@ void main() {
     }
   });
 
+  test('plain HTTP is allowed on the local network only', () {
+    for (final s in [
+      'deck-host:7878',
+      'deck-host.local:7878',
+      'deck-host.lan:7878',
+      'deck-host.home.arpa:7878',
+      '10.0.0.2:7878',
+      '172.16.0.2:7878',
+      '172.31.255.2:7878',
+      '192.168.0.2:7878',
+      '169.254.0.2:7878',
+      'http://[fd00::2]:7878',
+      'http://[fe80::2]:7878',
+    ]) {
+      expect(ServerUrl.parse(s).isLan, isTrue, reason: s);
+    }
+    for (final s in [
+      'firefight.example.com:7878',
+      'http://firefight.example.com',
+      'ws://firefight.example.com',
+      '203.0.113.2:7878',
+      '172.32.0.2:7878',
+      'http://[2001:db8::2]:7878',
+    ]) {
+      expect(() => ServerUrl.parse(s), throwsFormatException, reason: s);
+    }
+    expect(ServerUrl.parse('https://203.0.113.2').secure, isTrue, reason: 'TLS is fine anywhere');
+  });
+
   test('other schemes and missing hosts are rejected', () {
     expect(ServerUrl.tryParse('ftp://deck-host'), isNull);
     expect(ServerUrl.tryParse('https://'), isNull);
     expect(() => ServerUrl.parse('ftp://deck-host'), throwsFormatException);
+  });
+
+  test('a name is only used if every address it resolves to is private', () async {
+    Future<List<InternetAddress>> resolvesTo(List<String> ips) async => [for (final ip in ips) InternetAddress(ip)];
+
+    final lan = await ServerUrl.vetAddress('deck-host', lookup: (_) => resolvesTo(['192.168.1.2', 'fd00::2']));
+    expect(lan.address, '192.168.1.2');
+    for (final ips in [
+      ['203.0.113.2'],
+      ['192.168.1.2', '203.0.113.2'],
+      ['::ffff:203.0.113.2'],
+      ['2001:db8::2'],
+    ]) {
+      await expectLater(
+        ServerUrl.vetAddress('deck-host.lan', lookup: (_) => resolvesTo(ips)),
+        throwsA(isA<PublicAddressException>()),
+        reason: '$ips',
+      );
+    }
+    expect(ServerUrl.isPrivateAddress(InternetAddress('::ffff:10.0.0.2')), isTrue);
+    expect(ServerUrl.isPrivateAddress(InternetAddress('::1')), isTrue);
+  });
+
+  test('the plain HTTP client connects to a vetted local server', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen(
+      (req) => req.response
+        ..write('ok')
+        ..close(),
+    );
+
+    final client = IOClient(ServerUrl.parse('localhost:${server.port}').httpClient());
+    addTearDown(client.close);
+    final res = await client.get(ServerUrl.parse('localhost:${server.port}').http('/api/health'));
+    expect(res.body, 'ok');
   });
 }
