@@ -132,21 +132,32 @@ void main() {
     IconButton button(String tooltip) =>
         tester.widget<IconButton>(find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton)).first);
     expect(button("Start this host's tasks").onPressed, isNull, reason: 'no tasks');
-    expect(button('Log in').onPressed, isNotNull);
-    expect(button('Lock the screen').onPressed, isNull, reason: 'nobody to lock');
+    IconData? icon(String tooltip) => (button(tooltip).icon as Icon).icon;
+    expect(button('Logged out — log in').onPressed, isNotNull);
+    expect(icon('Logged out — log in'), Icons.person_off_rounded);
+    expect(button('Nobody logged in').onPressed, isNull, reason: 'nobody to lock');
+    expect(icon('Nobody logged in'), Icons.no_encryption_rounded);
     expect(find.byTooltip('Hold to shut down'), findsOneWidget);
 
     void update(Map<String, dynamic> c) => store.onEvent({'type': 'host_updated', 'host': c});
     update(host(screen: {'logged_in': true, 'locked': true, 'can_login': true}));
     await show();
-    expect(find.byTooltip('Log in'), findsNothing);
-    expect(button('Log out').onPressed, isNotNull);
-    expect(button('Unlock the screen').onPressed, isNotNull);
+    expect(find.byTooltip('Logged out — log in'), findsNothing);
+    expect(button('Logged in — log out').onPressed, isNotNull);
+    expect(icon('Logged in — log out'), Icons.person_rounded);
+    expect(button('Locked — unlock').onPressed, isNotNull);
+    expect(button('Locked — unlock').color, Palette.amber);
+
+    update(host(screen: {'logged_in': true, 'locked': false, 'can_login': true}));
+    await show();
+    expect(button('Unlocked — lock').onPressed, isNotNull);
+    expect(icon('Unlocked — lock'), Icons.lock_open_rounded);
+    expect(button('Unlocked — lock').color, Palette.green);
 
     update(host(online: false));
     await show();
-    expect(button('Log in').onPressed, isNull);
-    expect(button('Lock the screen').onPressed, isNull);
+    expect(button('Logged out').onPressed, isNull);
+    expect(button('Nobody logged in').onPressed, isNull);
     expect(find.byTooltip('Shut down'), findsOneWidget, reason: 'disabled, so no hold hint');
   });
 

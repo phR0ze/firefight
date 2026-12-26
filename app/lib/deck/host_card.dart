@@ -17,6 +17,8 @@ extension BulkOpIcon on BulkOp {
   };
 }
 
+/// Icon for an operation as an action, e.g. in the deck's all-hosts menu. Host card buttons
+/// show state instead: see [_StateLook].
 extension HostOpIcon on HostOp {
   IconData get icon => switch (this) {
     HostOp.login => Icons.login_rounded,
@@ -25,15 +27,21 @@ extension HostOpIcon on HostOp {
     HostOp.unlock => Icons.lock_open_rounded,
     HostOp.shutdown => Icons.power_settings_new_rounded,
   };
-
-  /// Colour of this operation's button on a host card.
-  Color get color => switch (this) {
-    HostOp.login => Palette.blue,
-    HostOp.lock => Palette.amber,
-    HostOp.shutdown => Palette.red,
-    HostOp.logout || HostOp.unlock => Palette.text,
-  };
 }
+
+/// How a host card's session or screen button looks. Its icon and colour show the host's
+/// current state, not the action a tap takes; the tooltip adds that.
+typedef _StateLook = ({IconData icon, Color color, String state});
+
+_StateLook _sessionLook(ScreenState? screen) => screen?.loggedIn ?? false
+    ? (icon: Icons.person_rounded, color: Palette.green, state: 'Logged in')
+    : (icon: Icons.person_off_rounded, color: Palette.muted, state: 'Logged out');
+
+_StateLook _screenLook(ScreenState? screen) => switch (screen) {
+  ScreenState(loggedIn: true, locked: true) => (icon: Icons.lock_rounded, color: Palette.amber, state: 'Locked'),
+  ScreenState(loggedIn: true) => (icon: Icons.lock_open_rounded, color: Palette.green, state: 'Unlocked'),
+  _ => (icon: Icons.no_encryption_rounded, color: Palette.muted, state: 'Nobody logged in'),
+};
 
 /// Sizes on the hosts panel. `slot` is the square each card button sits in, so the card's two
 /// rows of buttons line up in columns. Touch screens get bigger text, more room and Material's
@@ -363,18 +371,16 @@ class HostCard extends StatelessWidget {
         : null,
   );
 
-  Widget _opButton(BuildContext context, HostOp op) {
-    final send = host.canDo(op) ? () => guard(context, () => api.hostOp(host.id, op)) : null;
-    if (op == HostOp.shutdown) {
-      return _HoldButton(icon: op.icon, label: op.label, color: op.color, onHeld: send);
-    }
+  VoidCallback? _send(BuildContext context, HostOp op) =>
+      host.canDo(op) ? () => guard(context, () => api.hostOp(host.id, op)) : null;
+
+  /// A button showing the host's state as [look], which runs [op] when tapped.
+  Widget _stateButton(BuildContext context, HostOp op, _StateLook look) {
+    final send = _send(context, op);
     return _CardButton(
-      icon: op.icon,
-      tooltip: switch (op) {
-        HostOp.lock || HostOp.unlock => '${op.label} the screen',
-        _ => op.label,
-      },
-      color: op.color,
+      icon: look.icon,
+      tooltip: send == null ? look.state : '${look.state} — ${op.label.toLowerCase()}',
+      color: look.color,
       onPressed: send,
     );
   }
@@ -448,9 +454,14 @@ class HostCard extends StatelessWidget {
                       style: TextStyle(color: Palette.muted, fontSize: m.text),
                     ),
                   ),
-                  _opButton(context, screen?.loggedIn ?? false ? HostOp.logout : HostOp.login),
-                  _opButton(context, screen?.locked ?? false ? HostOp.unlock : HostOp.lock),
-                  _opButton(context, HostOp.shutdown),
+                  _stateButton(context, screen?.loggedIn ?? false ? HostOp.logout : HostOp.login, _sessionLook(screen)),
+                  _stateButton(context, screen?.locked ?? false ? HostOp.unlock : HostOp.lock, _screenLook(screen)),
+                  _HoldButton(
+                    icon: HostOp.shutdown.icon,
+                    label: HostOp.shutdown.label,
+                    color: Palette.red,
+                    onHeld: _send(context, HostOp.shutdown),
+                  ),
                 ],
               ),
               const SizedBox(height: 8),
